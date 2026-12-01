@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.Drawing;
+using System.IO;
 using System.Windows;
+using System.Windows.Threading;
 using SnapBeam.Services;
 
 namespace SnapBeam;
@@ -24,6 +26,8 @@ public partial class App : System.Windows.Application
     protected override async void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+
+        DispatcherUnhandledException += OnDispatcherUnhandledException;
 
         // Single-instance check
         _singleInstanceMutex = new Mutex(true, MutexName, out bool createdNew);
@@ -77,6 +81,20 @@ public partial class App : System.Windows.Application
         }
     }
 
+    private void OnDispatcherUnhandledException(object sender, DispatcherUnhandledExceptionEventArgs e)
+    {
+        try
+        {
+            File.AppendAllText(
+                Path.Combine(AppContext.BaseDirectory, "snapbeam.log"),
+                $"[{DateTime.Now:O}] UI Exception: {e.Exception}\n");
+        }
+        catch { }
+
+        _mainWindow?.ShowToast($"操作异常：{e.Exception.Message}");
+        e.Handled = true;
+    }
+
     private void StartWakeListener()
     {
         _wakeEvent = new EventWaitHandle(false, EventResetMode.AutoReset, WakeEventName);
@@ -127,7 +145,7 @@ public partial class App : System.Windows.Application
         menu.Items.Add("退出 SnapBeam", null, (_, _) => Dispatcher.Invoke(ExitApplication));
 
         var primaryIp = DiscoveryService.GetPrimaryLanIp();
-        var port = _settingsService?.Settings.Port ?? 45821;
+        var port = _settingsService?.Settings.Port ?? 27451;
 
         _trayIcon = new System.Windows.Forms.NotifyIcon
         {

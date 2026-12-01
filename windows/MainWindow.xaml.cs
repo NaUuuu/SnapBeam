@@ -1,15 +1,13 @@
-using System.Collections.Specialized;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows;
-using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Shapes;
 using System.Windows.Threading;
-using Microsoft.Win32;
 using SnapBeam.Controls;
 using SnapBeam.Models;
 using SnapBeam.Services;
@@ -26,6 +24,9 @@ public partial class MainWindow : Window
 
     private CapturedPhoto? _currentPhoto;
     private bool _allowClose;
+    private bool _syncingZoomSlider;
+    private bool _isMarkupOpen;
+    private EditorTool _lastMarkupTool = EditorTool.Pen;
 
     // Drag initiation helpers
     private System.Windows.Point _pillDragStart;
@@ -56,7 +57,15 @@ public partial class MainWindow : Window
         EditorCanvas.ExternalDragRequested += () => BeginExternalDrag(_currentPhoto);
         EditorCanvas.CropModeChanged += inCrop =>
         {
-            CropConfirmBar.Visibility = inCrop ? Visibility.Visible : Visibility.Collapsed;
+            CropSubBar.Visibility = inCrop ? Visibility.Visible : Visibility.Collapsed;
+            UpdateHeaderModeHighlights();
+        };
+        EditorCanvas.ZoomChanged += zoom =>
+        {
+            _syncingZoomSlider = true;
+            ZoomSlider.Value = Math.Clamp(zoom, ZoomSlider.Minimum, ZoomSlider.Maximum);
+            ZoomPercentBtn.Content = $"{(int)Math.Round(zoom * 100)}%";
+            _syncingZoomSlider = false;
         };
 
         _serverService.ClientsChanged += clients => Dispatcher.Invoke(() => UpdateConnectionStatus(clients));
@@ -69,13 +78,30 @@ public partial class MainWindow : Window
 
         Topmost = _settingsService.Settings.AlwaysOnTop;
         UpdatePinVisual();
-        UpdateActiveToolButtons(EditorTool.DragOut);
+        UpdateActiveMarkupToolVisuals(EditorTool.Pen);
+        UpdateCropAspectVisuals(CropAspectPreset.Free);
+        UpdateStrokeSizeVisuals(5);
         RefreshEmptyStateNetworkInfo();
         UpdateConnectionStatus(_serverService.GetConnectedClients());
         UpdateHistoryCount();
 
         if (_storageService.Photos.Count > 0)
             SelectPhoto(_storageService.Photos[0]);
+    }
+
+    private void Window_SourceInitialized(object? sender, EventArgs e)
+    {
+        // Enable native Windows 11 rounded corners and immersive dark frame
+        var hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd == IntPtr.Zero) return;
+        try
+        {
+            int darkMode = 1;
+            DwmSetWindowAttribute(hwnd, 20, ref darkMode, sizeof(int)); // DWMWA_USE_IMMERSIVE_DARK_MODE
+            int cornerPref = 2; // DWMWCP_ROUND
+            DwmSetWindowAttribute(hwnd, 33, ref cornerPref, sizeof(int)); // DWMWA_WINDOW_CORNER_PREFERENCE
+        }
+        catch { }
     }
 
     public void AllowRealClose() => _allowClose = true;
@@ -101,7 +127,6 @@ public partial class MainWindow : Window
         if (!IsVisible) Show();
         if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
 
-        // Briefly pulse Topmost so Windows allows popping above other apps cleanly
         bool wasTopmost = Topmost;
         Topmost = true;
         Activate();
@@ -122,13 +147,15 @@ public partial class MainWindow : Window
     private void SelectPhoto(CapturedPhoto? photo)
     {
         _currentPhoto = photo;
+        _isMarkupOpen = false;
+        MarkupSubBar.Visibility = Visibility.Collapsed;
+        CropSubBar.Visibility = Visibility.Collapsed;
 
         if (photo is null)
         {
             EditorCanvas.LoadBitmap(null);
             EditorCanvas.Visibility = Visibility.Collapsed;
-            FloatingToolbarHost.Visibility = Visibility.Collapsed;
-            QuickActionsBar.Visibility = Visibility.Collapsed;
+            TopCommandBar.Visibility = Visibility.Collapsed;
             EmptyStatePanel.Visibility = Visibility.Visible;
             PhotoMetaText.Text = "";
             return;
@@ -142,13 +169,12 @@ public partial class MainWindow : Window
         }
 
         EditorCanvas.ActiveTool = EditorTool.DragOut;
-        UpdateActiveToolButtons(EditorTool.DragOut);
         EditorCanvas.LoadBitmap(bmp);
 
         EmptyStatePanel.Visibility = Visibility.Collapsed;
         EditorCanvas.Visibility = Visibility.Visible;
-        FloatingToolbarHost.Visibility = Visibility.Visible;
-        QuickActionsBar.Visibility = Visibility.Visible;
+        TopCommandBar.Visibility = Visibility.Visible;
+        UpdateHeaderModeHighlights();
         UpdatePhotoMetaText();
     }
 
@@ -159,7 +185,7 @@ public partial class MainWindow : Window
             PhotoMetaText.Text = "";
             return;
         }
-        PhotoMetaText.Text = $"{_currentPhoto.ResolutionText}  ·  {_currentPhoto.FileSizeText}  ·  {_currentPhoto.TimeText}";
+        PhotoMetaText.Text = $"{_currentPhoto.ResolutionText}   ·   {_currentPhoto.FileSizeText}   ·   {_currentPhoto.TimeText}";
     }
 
     private void UpdateHistoryCount()
@@ -179,14 +205,14 @@ public partial class MainWindow : Window
     {
         if (clients.Count > 0)
         {
-            ConnectionDot.Fill = new SolidColorBrush(System.Windows.Media.Color.FromRgb(16, 185, 129));
+            ConnectionDot.Fill = new SolidColorBrush(System.Windows.Media.Color.FromRgb(108, 203, 95));
             var names = string.Join(", ", clients.Select(c => c.DeviceName).Distinct());
             ConnectionStatusText.Text = $"{names} 已连接";
-            ConnectionStatusText.Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(167, 243, 208));
+            ConnectionStatusText.Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(220, 252, 231));
         }
         else
         {
-            ConnectionDot.Fill = new SolidColorBrush(System.Windows.Media.Color.FromRgb(100, 116, 139));
+            ConnectionDot.Fill = new SolidColorBrush(System.Windows.Media.Color.FromRgb(136, 136, 136));
             var ip = DiscoveryService.GetPrimaryLanIp();
             ConnectionStatusText.Text = $"局域网待命 · {ip}";
             ConnectionStatusText.Foreground = (System.Windows.Media.Brush)FindResource("TextSecondaryBrush");
@@ -201,10 +227,7 @@ public partial class MainWindow : Window
             await _storageService.OverwritePhotoAsync(_currentPhoto, editedBitmap);
             UpdatePhotoMetaText();
         }
-        catch
-        {
-            // Ignore transient IO conflicts
-        }
+        catch { }
     }
 
     private void UpdateUndoRedoButtons()
@@ -213,22 +236,47 @@ public partial class MainWindow : Window
         RedoBtn.IsEnabled = EditorCanvas.CanRedo;
     }
 
-    private void UpdateActiveToolButtons(EditorTool tool)
+    private void UpdateHeaderModeHighlights()
     {
-        var accent = (System.Windows.Media.Brush)FindResource("AccentBrush");
+        var activeBg = new SolidColorBrush(System.Windows.Media.Color.FromArgb(45, 96, 205, 255));
         var transparent = System.Windows.Media.Brushes.Transparent;
 
-        ToolDragBtn.Background = tool == EditorTool.DragOut ? accent : transparent;
-        ToolCropBtn.Background = tool == EditorTool.Crop ? accent : transparent;
-        ToolPenBtn.Background = tool == EditorTool.Pen ? accent : transparent;
-        ToolArrowBtn.Background = tool == EditorTool.Arrow ? accent : transparent;
-        ToolRectBtn.Background = tool == EditorTool.Rectangle ? accent : transparent;
-        ToolMosaicBtn.Background = tool == EditorTool.Mosaic ? accent : transparent;
-        ToolTextBtn.Background = tool == EditorTool.Text ? accent : transparent;
+        CropCmdBtn.Background = EditorCanvas.ActiveTool == EditorTool.Crop ? activeBg : transparent;
+        MarkupCmdBtn.Background = _isMarkupOpen ? activeBg : transparent;
+    }
 
-        bool needsDrawOptions = tool is EditorTool.Pen or EditorTool.Arrow or EditorTool.Rectangle or EditorTool.Text;
-        DrawOptionsBar.Visibility = needsDrawOptions ? Visibility.Visible : Visibility.Collapsed;
-        CropConfirmBar.Visibility = tool == EditorTool.Crop ? Visibility.Visible : Visibility.Collapsed;
+    private void UpdateActiveMarkupToolVisuals(EditorTool tool)
+    {
+        var activeBg = new SolidColorBrush(System.Windows.Media.Color.FromArgb(55, 96, 205, 255));
+        var transparent = System.Windows.Media.Brushes.Transparent;
+
+        ToolPenBtn.Background = tool == EditorTool.Pen ? activeBg : transparent;
+        ToolArrowBtn.Background = tool == EditorTool.Arrow ? activeBg : transparent;
+        ToolRectBtn.Background = tool == EditorTool.Rectangle ? activeBg : transparent;
+        ToolMosaicBtn.Background = tool == EditorTool.Mosaic ? activeBg : transparent;
+        ToolTextBtn.Background = tool == EditorTool.Text ? activeBg : transparent;
+    }
+
+    private void UpdateCropAspectVisuals(CropAspectPreset preset)
+    {
+        var activeBg = new SolidColorBrush(System.Windows.Media.Color.FromArgb(55, 96, 205, 255));
+        var transparent = System.Windows.Media.Brushes.Transparent;
+
+        RatioFreeBtn.Background = preset == CropAspectPreset.Free ? activeBg : transparent;
+        RatioOrigBtn.Background = preset == CropAspectPreset.Original ? activeBg : transparent;
+        Ratio1x1Btn.Background = preset == CropAspectPreset.Square1x1 ? activeBg : transparent;
+        Ratio4x3Btn.Background = preset == CropAspectPreset.Ratio4x3 ? activeBg : transparent;
+        Ratio16x9Btn.Background = preset == CropAspectPreset.Ratio16x9 ? activeBg : transparent;
+    }
+
+    private void UpdateStrokeSizeVisuals(double px)
+    {
+        var activeBg = new SolidColorBrush(System.Windows.Media.Color.FromArgb(55, 96, 205, 255));
+        var transparent = System.Windows.Media.Brushes.Transparent;
+
+        SizeThinBtn.Background = Math.Abs(px - 3) < 0.5 ? activeBg : transparent;
+        SizeMedBtn.Background = Math.Abs(px - 5) < 0.5 ? activeBg : transparent;
+        SizeThickBtn.Background = Math.Abs(px - 9) < 0.5 ? activeBg : transparent;
     }
 
     private void BeginExternalDrag(CapturedPhoto? photo)
@@ -242,10 +290,7 @@ public partial class MainWindow : Window
             data.SetData(System.Windows.DataFormats.FileDrop, new[] { photo.FilePath });
             DragDrop.DoDragDrop(this, data, System.Windows.DragDropEffects.Copy);
         }
-        catch
-        {
-            // Ignore external drag cancellation
-        }
+        catch { }
     }
 
     private void CopyCurrentImageToClipboard(bool silent = false)
@@ -259,7 +304,6 @@ public partial class MainWindow : Window
             var dataObj = new System.Windows.DataObject();
             dataObj.SetImage(bmp);
 
-            // Also attach PNG stream for apps that prefer lossless PNG from clipboard
             var pngEncoder = new PngBitmapEncoder();
             pngEncoder.Frames.Add(BitmapFrame.Create(bmp));
             var ms = new MemoryStream();
@@ -284,7 +328,7 @@ public partial class MainWindow : Window
         _toastTimer.Start();
     }
 
-    // --- Event Handlers ---
+    // --- Header & Window Controls ---
 
     private void TitleBar_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
@@ -319,7 +363,7 @@ public partial class MainWindow : Window
     private void UpdatePinVisual()
     {
         PinButton.Foreground = Topmost
-            ? new SolidColorBrush(System.Windows.Media.Color.FromRgb(96, 165, 250))
+            ? new SolidColorBrush(System.Windows.Media.Color.FromRgb(96, 205, 255))
             : (System.Windows.Media.Brush)FindResource("TextSecondaryBrush");
     }
 
@@ -332,12 +376,87 @@ public partial class MainWindow : Window
         dlg.ShowDialog();
     }
 
+    // --- Crop & Markup Commands ---
+
+    private void CropCmd_Click(object sender, RoutedEventArgs e)
+    {
+        if (EditorCanvas.ActiveTool == EditorTool.Crop)
+        {
+            EditorCanvas.CancelCrop();
+            return;
+        }
+
+        _isMarkupOpen = false;
+        MarkupSubBar.Visibility = Visibility.Collapsed;
+        UpdateCropAspectVisuals(CropAspectPreset.Free);
+        EditorCanvas.ActiveTool = EditorTool.Crop;
+        UpdateHeaderModeHighlights();
+    }
+
+    private void CropAspect_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is System.Windows.Controls.Button btn && btn.Tag is string tag &&
+            Enum.TryParse<CropAspectPreset>(tag, out var preset))
+        {
+            EditorCanvas.SetCropAspectPreset(preset);
+            UpdateCropAspectVisuals(preset);
+        }
+    }
+
+    private void ResetCrop_Click(object sender, RoutedEventArgs e)
+    {
+        EditorCanvas.ResetCropBox();
+        UpdateCropAspectVisuals(CropAspectPreset.Free);
+    }
+
+    private void ApplyCrop_Click(object sender, RoutedEventArgs e)
+    {
+        EditorCanvas.ApplyCrop();
+        UpdateHeaderModeHighlights();
+    }
+
+    private void CancelCrop_Click(object sender, RoutedEventArgs e)
+    {
+        EditorCanvas.CancelCrop();
+        UpdateHeaderModeHighlights();
+    }
+
+    private void MarkupCmd_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isMarkupOpen)
+        {
+            ExitMarkupMode();
+            return;
+        }
+
+        if (EditorCanvas.ActiveTool == EditorTool.Crop)
+            EditorCanvas.CancelCrop();
+
+        _isMarkupOpen = true;
+        MarkupSubBar.Visibility = Visibility.Visible;
+        EditorCanvas.ActiveTool = _lastMarkupTool;
+        UpdateActiveMarkupToolVisuals(_lastMarkupTool);
+        UpdateHeaderModeHighlights();
+    }
+
+    private void ExitMarkup_Click(object sender, RoutedEventArgs e) => ExitMarkupMode();
+
+    private void ExitMarkupMode()
+    {
+        _isMarkupOpen = false;
+        MarkupSubBar.Visibility = Visibility.Collapsed;
+        EditorCanvas.ActiveTool = EditorTool.DragOut;
+        UpdateHeaderModeHighlights();
+    }
+
     private void ToolButton_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is System.Windows.Controls.Button btn && btn.Tag is string tag && Enum.TryParse<EditorTool>(tag, out var tool))
+        if (sender is System.Windows.Controls.Button btn && btn.Tag is string tag &&
+            Enum.TryParse<EditorTool>(tag, out var tool))
         {
+            _lastMarkupTool = tool;
             EditorCanvas.ActiveTool = tool;
-            UpdateActiveToolButtons(tool);
+            UpdateActiveMarkupToolVisuals(tool);
         }
     }
 
@@ -347,7 +466,19 @@ public partial class MainWindow : Window
         {
             var col = (System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(hex);
             EditorCanvas.StrokeColor = col;
-            ShowToast("已切换标注颜色");
+
+            // Update visual white selection ring on color dots
+            foreach (var child in ColorSwatchesPanel.Children)
+            {
+                if (child is System.Windows.Controls.Button b && b.Content is Ellipse el)
+                {
+                    bool selected = ReferenceEquals(b, btn);
+                    el.Stroke = selected
+                        ? System.Windows.Media.Brushes.White
+                        : (b.Tag as string == "#111111" ? new SolidColorBrush(System.Windows.Media.Color.FromRgb(136, 136, 136)) : null);
+                    el.StrokeThickness = selected ? 1.8 : 1.0;
+                }
+            }
         }
     }
 
@@ -356,6 +487,7 @@ public partial class MainWindow : Window
         if (sender is System.Windows.Controls.Button btn && btn.Tag is string val && double.TryParse(val, out var px))
         {
             EditorCanvas.StrokeThickness = px;
+            UpdateStrokeSizeVisuals(px);
         }
     }
 
@@ -363,8 +495,6 @@ public partial class MainWindow : Window
     private void FlipH_Click(object sender, RoutedEventArgs e) => EditorCanvas.FlipHorizontal();
     private void Undo_Click(object sender, RoutedEventArgs e) => EditorCanvas.Undo();
     private void Redo_Click(object sender, RoutedEventArgs e) => EditorCanvas.Redo();
-    private void ApplyCrop_Click(object sender, RoutedEventArgs e) { EditorCanvas.ApplyCrop(); UpdateActiveToolButtons(EditorTool.DragOut); }
-    private void CancelCrop_Click(object sender, RoutedEventArgs e) { EditorCanvas.CancelCrop(); UpdateActiveToolButtons(EditorTool.DragOut); }
 
     private void CopyImage_Click(object sender, RoutedEventArgs e) => CopyCurrentImageToClipboard();
 
@@ -382,13 +512,13 @@ public partial class MainWindow : Window
 
         if (dlg.ShowDialog(this) == true)
         {
-            BitmapEncoder encoder = Path.GetExtension(dlg.FileName).Equals(".png", StringComparison.OrdinalIgnoreCase)
+            BitmapEncoder encoder = System.IO.Path.GetExtension(dlg.FileName).Equals(".png", StringComparison.OrdinalIgnoreCase)
                 ? new PngBitmapEncoder()
                 : new JpegBitmapEncoder { QualityLevel = 95 };
             encoder.Frames.Add(BitmapFrame.Create(EditorCanvas.CurrentBitmap));
             using var fs = File.Create(dlg.FileName);
             encoder.Save(fs);
-            ShowToast($"✓ 已保存到 {Path.GetFileName(dlg.FileName)}");
+            ShowToast($"✓ 已保存到 {System.IO.Path.GetFileName(dlg.FileName)}");
         }
     }
 
@@ -406,6 +536,8 @@ public partial class MainWindow : Window
 
         ShowToast("已删除照片");
     }
+
+    // --- Drag-Out & Filmstrip & Zoom Bar ---
 
     private void DragOutPill_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
@@ -452,6 +584,23 @@ public partial class MainWindow : Window
         }
     }
 
+    private void ToggleFilmstrip_Click(object sender, RoutedEventArgs e)
+    {
+        FilmstripPanel.Visibility = FilmstripPanel.Visibility == Visibility.Visible
+            ? Visibility.Collapsed
+            : Visibility.Visible;
+    }
+
+    private void ZoomSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_syncingZoomSlider || EditorCanvas is null) return;
+        EditorCanvas.SetZoom(e.NewValue);
+    }
+
+    private void ZoomOut_Click(object sender, RoutedEventArgs e) => EditorCanvas.ZoomBy(1.0 / 1.2);
+    private void ZoomIn_Click(object sender, RoutedEventArgs e) => EditorCanvas.ZoomBy(1.2);
+    private void ResetZoom_Click(object sender, RoutedEventArgs e) => EditorCanvas.ResetZoom();
+
     private void OpenCapturesFolder_Click(object sender, RoutedEventArgs e)
     {
         _settingsService.EnsureSaveFolder();
@@ -470,7 +619,7 @@ public partial class MainWindow : Window
         else if (e.Key == Key.Enter && EditorCanvas.HasActiveCrop)
         {
             EditorCanvas.ApplyCrop();
-            UpdateActiveToolButtons(EditorTool.DragOut);
+            UpdateHeaderModeHighlights();
             e.Handled = true;
         }
         else if (e.Key == Key.Escape)
@@ -478,7 +627,12 @@ public partial class MainWindow : Window
             if (EditorCanvas.ActiveTool == EditorTool.Crop)
             {
                 EditorCanvas.CancelCrop();
-                UpdateActiveToolButtons(EditorTool.DragOut);
+                UpdateHeaderModeHighlights();
+                e.Handled = true;
+            }
+            else if (_isMarkupOpen)
+            {
+                ExitMarkupMode();
                 e.Handled = true;
             }
         }
@@ -501,4 +655,7 @@ public partial class MainWindow : Window
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 }
