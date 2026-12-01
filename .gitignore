@@ -1,0 +1,17 @@
+# Runtime data & local builds
+Captures/
+settings.json
+SnapBeam.exe
+SnapBeam.pdb
+SnapBeam.ipa
+*.user
+*.suo
+
+# .NET build outputs
+windows/bin/
+windows/obj/
+
+# Xcode / macOS generated files
+ios/*.xcodeproj/
+ios/build/
+.DS_Store
