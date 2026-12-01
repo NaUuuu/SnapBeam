@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Reflection;
 using System.Windows;
 using System.Windows.Input;
 using SnapBeam.Services;
@@ -32,6 +33,9 @@ public partial class SettingsWindow : Window
         SaveFolderBox.Text = s.SaveFolder;
         DeviceNameBox.Text = s.DeviceName;
 
+        var ver = Assembly.GetExecutingAssembly().GetName().Version;
+        VersionText.Text = ver is not null ? $"SnapBeam v{ver.Major}.{ver.Minor}.{ver.Build}" : "SnapBeam";
+
         var primaryIp = DiscoveryService.GetPrimaryLanIp();
         LanInfoText.Text = $"局域网地址: {primaryIp}:{s.Port}\n支持 mDNS 与 UDP 广播自动秒连，或用 iPhone 扫描右侧二维码";
         QrImage.Source = QrHelper.GeneratePairingQr(primaryIp, s.Port, s.DeviceName);
@@ -64,25 +68,6 @@ public partial class SettingsWindow : Window
             "SnapBeam",
             MessageBoxButton.OK,
             ok ? MessageBoxImage.Information : MessageBoxImage.Warning);
-    }
-
-    private async void CheckUpdate_Click(object sender, RoutedEventArgs e)
-    {
-        CheckUpdateBtn.IsEnabled = false;
-        UpdateStatusText.Text = "正在通过代理检查 GitHub Release...";
-        var s = _settingsService.Settings;
-        var res = await UpdateCheckService.CheckLatestReleaseAsync(s.GitHubRepo, s.ProxyUrl);
-        UpdateStatusText.Text = res.Message;
-        CheckUpdateBtn.IsEnabled = true;
-
-        if (res.HasUpdate && !string.IsNullOrWhiteSpace(res.ReleaseUrl))
-        {
-            if (System.Windows.MessageBox.Show($"发现新版本 v{res.LatestVersion}，是否打开 GitHub 下载页面？",
-                "SnapBeam 更新", MessageBoxButton.YesNo, MessageBoxImage.Information) == MessageBoxResult.Yes)
-            {
-                Process.Start(new ProcessStartInfo(res.ReleaseUrl) { UseShellExecute = true });
-            }
-        }
     }
 
     private void SaveButton_Click(object sender, RoutedEventArgs e)

@@ -35,12 +35,14 @@ jobs:
       - name: Build unsigned iOS app
         working-directory: ios
         run: |
+          BUILD_NUM=$((10 + ${{ github.run_number }}))
           xcodebuild \
             -project SnapBeam.xcodeproj \
             -scheme SnapBeam \
             -configuration Release \
             -sdk iphoneos \
             -derivedDataPath build/DerivedData \
+            CURRENT_PROJECT_VERSION="$BUILD_NUM" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \

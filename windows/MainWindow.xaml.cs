@@ -96,9 +96,9 @@ public partial class MainWindow : Window
         try
         {
             int darkMode = 1;
-            DwmSetWindowAttribute(hwnd, 20, ref darkMode, sizeof(int)); // DWMWA_USE_IMMERSIVE_DARK_MODE
+            DwmSetWindowAttribute(hwnd, 20, ref darkMode, sizeof(int));
             int cornerPref = 2; // DWMWCP_ROUND
-            DwmSetWindowAttribute(hwnd, 33, ref cornerPref, sizeof(int)); // DWMWA_WINDOW_CORNER_PREFERENCE
+            DwmSetWindowAttribute(hwnd, 33, ref cornerPref, sizeof(int));
         }
         catch { }
     }
@@ -108,16 +108,48 @@ public partial class MainWindow : Window
         UpdateResponsiveHeader();
     }
 
+    /// <summary>
+    /// Progressively moves secondary top-bar buttons into the "..." overflow flyout as the window narrows
+    /// so no button is ever clipped, even on narrow vertical portrait windows.
+    /// </summary>
     private void UpdateResponsiveHeader()
     {
         double w = ActualWidth > 0 ? ActualWidth : Width;
-        // Gracefully compact header labels on narrow portrait windows so buttons never clip
-        AppTitleText.Visibility = w >= 790 ? Visibility.Visible : Visibility.Collapsed;
-        ConnectionStatusText.Visibility = w >= 690 ? Visibility.Visible : Visibility.Collapsed;
-        CropLabel.Visibility = w >= 720 ? Visibility.Visible : Visibility.Collapsed;
-        MarkupLabel.Visibility = w >= 720 ? Visibility.Visible : Visibility.Collapsed;
-        DragLabel.Visibility = w >= 610 ? Visibility.Visible : Visibility.Collapsed;
-        CopyLabel.Visibility = w >= 610 ? Visibility.Visible : Visibility.Collapsed;
+
+        bool showLabels = w >= 840;
+        bool showPinInline = w >= 780;
+        bool showSecondaryTier2 = w >= 700; // Flip, SaveAs, Delete
+        bool showSecondaryTier1 = w >= 590; // Rotate, Undo, Redo
+
+        CropLabel.Visibility = showLabels ? Visibility.Visible : Visibility.Collapsed;
+        MarkupLabel.Visibility = showLabels ? Visibility.Visible : Visibility.Collapsed;
+        DragLabel.Visibility = showLabels ? Visibility.Visible : Visibility.Collapsed;
+        CopyLabel.Visibility = showLabels ? Visibility.Visible : Visibility.Collapsed;
+
+        RotateCmdBtn.Visibility = showSecondaryTier1 ? Visibility.Visible : Visibility.Collapsed;
+        UndoDivider.Visibility = showSecondaryTier1 ? Visibility.Visible : Visibility.Collapsed;
+        UndoBtn.Visibility = showSecondaryTier1 ? Visibility.Visible : Visibility.Collapsed;
+        RedoBtn.Visibility = showSecondaryTier1 ? Visibility.Visible : Visibility.Collapsed;
+
+        FlipCmdBtn.Visibility = showSecondaryTier2 ? Visibility.Visible : Visibility.Collapsed;
+        SaveAsCmdBtn.Visibility = showSecondaryTier2 ? Visibility.Visible : Visibility.Collapsed;
+        DeleteCmdBtn.Visibility = showSecondaryTier2 ? Visibility.Visible : Visibility.Collapsed;
+
+        PinButton.Visibility = showPinInline ? Visibility.Visible : Visibility.Collapsed;
+
+        // Populate overflow menu visibility (show only items hidden from the inline bar)
+        MenuRotateBtn.Visibility = showSecondaryTier1 ? Visibility.Collapsed : Visibility.Visible;
+        MenuUndoBtn.Visibility = showSecondaryTier1 ? Visibility.Collapsed : Visibility.Visible;
+        MenuRedoBtn.Visibility = showSecondaryTier1 ? Visibility.Collapsed : Visibility.Visible;
+        MenuFlipBtn.Visibility = showSecondaryTier2 ? Visibility.Collapsed : Visibility.Visible;
+        MenuSaveAsBtn.Visibility = showSecondaryTier2 ? Visibility.Collapsed : Visibility.Visible;
+        MenuDeleteBtn.Visibility = showSecondaryTier2 ? Visibility.Collapsed : Visibility.Visible;
+        MenuPinBtn.Visibility = showPinInline ? Visibility.Collapsed : Visibility.Visible;
+
+        bool hasOverflow = !showPinInline || !showSecondaryTier2 || !showSecondaryTier1;
+        MoreOverflowBtn.Visibility = hasOverflow ? Visibility.Visible : Visibility.Collapsed;
+        if (!hasOverflow && OverflowPopup.IsOpen)
+            OverflowPopup.IsOpen = false;
     }
 
     public void AllowRealClose() => _allowClose = true;
@@ -199,13 +231,10 @@ public partial class MainWindow : Window
 
         if (adaptWindow)
             AdaptWindowToPhotoAspect(bmp.PixelWidth, bmp.PixelHeight, centerOnScreen);
+        else
+            UpdateResponsiveHeader();
     }
 
-    /// <summary>
-    /// Smoothly adapts the popup window dimensions to closely fit the photo's aspect ratio
-    /// (tall &amp; sleek for portrait iPhone shots, balanced &amp; wide for landscape shots),
-    /// while respecting DPI scaling and staying cleanly inside the active monitor work area.
-    /// </summary>
     private void AdaptWindowToPhotoAspect(int pixelWidth, int pixelHeight, bool centerOnScreen = false)
     {
         if (WindowState == WindowState.Maximized || pixelWidth <= 0 || pixelHeight <= 0)
@@ -213,7 +242,7 @@ public partial class MainWindow : Window
 
         Rect workArea = GetCurrentMonitorWorkAreaDip();
 
-        double chromeW = 36; // canvas horizontal padding + window border
+        double chromeW = 36;
         double chromeH = 46 + 36 + 36 + (FilmstripPanel.Visibility == Visibility.Visible ? 74 : 0);
 
         double maxWinW = Math.Max(MinWidth, workArea.Width * 0.80);
@@ -227,25 +256,21 @@ public partial class MainWindow : Window
 
         if (aspect < 0.92)
         {
-            // Portrait photo: fill comfortable vertical height, shrink width tightly to aspect
             targetCanvasH = Math.Min(maxCanvasH, Math.Max(460, workArea.Height * 0.68));
             targetCanvasW = targetCanvasH * aspect;
         }
         else if (aspect > 1.15)
         {
-            // Landscape photo: fill comfortable width, match height tightly to aspect
             targetCanvasW = Math.Min(maxCanvasW, Math.Max(680, workArea.Width * 0.62));
             targetCanvasH = targetCanvasW / aspect;
         }
         else
         {
-            // Square-ish photo
             double side = Math.Min(Math.Min(maxCanvasW, maxCanvasH), workArea.Height * 0.64);
             targetCanvasW = side * Math.Min(aspect, 1.0);
             targetCanvasH = side / Math.Max(aspect, 1.0);
         }
 
-        // Scale down proportionally if either dimension exceeds max canvas bounds
         double fitScale = Math.Min(1.0, Math.Min(maxCanvasW / Math.Max(1, targetCanvasW), maxCanvasH / Math.Max(1, targetCanvasH)));
         targetCanvasW *= fitScale;
         targetCanvasH *= fitScale;
@@ -253,7 +278,6 @@ public partial class MainWindow : Window
         double newW = Math.Clamp(Math.Round(targetCanvasW + chromeW), MinWidth, maxWinW);
         double newH = Math.Clamp(Math.Round(targetCanvasH + chromeH), MinHeight, maxWinH);
 
-        // Preserve center point or center on monitor when popping up from tray
         double prevCenterX = (IsVisible && !centerOnScreen && !double.IsNaN(Left))
             ? Left + ActualWidth / 2.0
             : workArea.Left + workArea.Width / 2.0;
@@ -313,24 +337,40 @@ public partial class MainWindow : Window
         var ip = DiscoveryService.GetPrimaryLanIp();
         var s = _settingsService.Settings;
         EmptyLanAddressText.Text = $"{ip} : {s.Port}";
-        EmptyQrImage.Source = QrHelper.GeneratePairingQr(ip, s.Port, s.DeviceName);
+        var qr = QrHelper.GeneratePairingQr(ip, s.Port, s.DeviceName);
+        EmptyQrImage.Source = qr;
+        PopupQrImage.Source = qr;
+        PopupPcNameText.Text = $"电脑名称：{s.DeviceName}";
+        PopupLanAddrText.Text = $"{ip}:{s.Port}";
     }
 
     private void UpdateConnectionStatus(IReadOnlyList<ConnectedClientInfo> clients)
     {
+        var ip = DiscoveryService.GetPrimaryLanIp();
+        var port = _settingsService.Settings.Port;
+
         if (clients.Count > 0)
         {
-            ConnectionDot.Fill = new SolidColorBrush(System.Windows.Media.Color.FromRgb(108, 203, 95));
+            var green = new SolidColorBrush(System.Windows.Media.Color.FromRgb(108, 203, 95));
+            ConnectionDot.Fill = green;
+            ConnectionDotHalo.Fill = new SolidColorBrush(System.Windows.Media.Color.FromArgb(65, 108, 203, 95));
+            PopupStatusDot.Fill = green;
+
             var names = string.Join(", ", clients.Select(c => c.DeviceName).Distinct());
-            ConnectionStatusText.Text = $"{names} 已连接";
-            ConnectionStatusText.Foreground = new SolidColorBrush(System.Windows.Media.Color.FromRgb(220, 252, 231));
+            ConnectionLedBtn.ToolTip = $"已连接：{names}（点击查看详情）";
+            PopupStatusTitle.Text = "iPhone 已连接";
+            PopupStatusDetail.Text = $"当前设备：{names}";
         }
         else
         {
-            ConnectionDot.Fill = new SolidColorBrush(System.Windows.Media.Color.FromRgb(136, 136, 136));
-            var ip = DiscoveryService.GetPrimaryLanIp();
-            ConnectionStatusText.Text = $"局域网待命 · {ip}";
-            ConnectionStatusText.Foreground = (System.Windows.Media.Brush)FindResource("TextSecondaryBrush");
+            var gray = new SolidColorBrush(System.Windows.Media.Color.FromRgb(138, 138, 138));
+            ConnectionDot.Fill = gray;
+            ConnectionDotHalo.Fill = System.Windows.Media.Brushes.Transparent;
+            PopupStatusDot.Fill = gray;
+
+            ConnectionLedBtn.ToolTip = $"局域网待命 · {ip}:{port}（点击查看详情）";
+            PopupStatusTitle.Text = "局域网待命";
+            PopupStatusDetail.Text = "在 iPhone 打开 SnapBeam 即可自动连接，或扫描下方二维码配对";
         }
     }
 
@@ -349,6 +389,8 @@ public partial class MainWindow : Window
     {
         UndoBtn.IsEnabled = EditorCanvas.CanUndo;
         RedoBtn.IsEnabled = EditorCanvas.CanRedo;
+        MenuUndoBtn.IsEnabled = EditorCanvas.CanUndo;
+        MenuRedoBtn.IsEnabled = EditorCanvas.CanRedo;
     }
 
     private void UpdateHeaderModeHighlights()
@@ -443,7 +485,7 @@ public partial class MainWindow : Window
         _toastTimer.Start();
     }
 
-    // --- Header & Window Controls ---
+    // --- Header, LED Popup, Overflow Menu & Window Controls ---
 
     private void TitleBar_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
@@ -455,6 +497,34 @@ public partial class MainWindow : Window
         if (e.ButtonState == MouseButtonState.Pressed)
             DragMove();
     }
+
+    private void ConnectionLedBtn_Click(object sender, RoutedEventArgs e)
+    {
+        RefreshEmptyStateNetworkInfo();
+        UpdateConnectionStatus(_serverService.GetConnectedClients());
+        ConnectionPopup.IsOpen = !ConnectionPopup.IsOpen;
+    }
+
+    private void PopupOpenSettings_Click(object sender, RoutedEventArgs e)
+    {
+        ConnectionPopup.IsOpen = false;
+        OpenSettingsModal();
+    }
+
+    private void MoreOverflowBtn_Click(object sender, RoutedEventArgs e)
+    {
+        UpdateUndoRedoButtons();
+        MenuPinLabel.Text = Topmost ? "取消窗口置顶" : "窗口置顶";
+        OverflowPopup.IsOpen = !OverflowPopup.IsOpen;
+    }
+
+    private void MenuRotate_Click(object sender, RoutedEventArgs e) { OverflowPopup.IsOpen = false; RotateRight_Click(sender, e); }
+    private void MenuFlip_Click(object sender, RoutedEventArgs e) { OverflowPopup.IsOpen = false; FlipH_Click(sender, e); }
+    private void MenuUndo_Click(object sender, RoutedEventArgs e) { OverflowPopup.IsOpen = false; Undo_Click(sender, e); }
+    private void MenuRedo_Click(object sender, RoutedEventArgs e) { OverflowPopup.IsOpen = false; Redo_Click(sender, e); }
+    private void MenuSaveAs_Click(object sender, RoutedEventArgs e) { OverflowPopup.IsOpen = false; SaveAs_Click(sender, e); }
+    private void MenuPin_Click(object sender, RoutedEventArgs e) { OverflowPopup.IsOpen = false; PinButton_Click(sender, e); }
+    private void MenuDelete_Click(object sender, RoutedEventArgs e) { OverflowPopup.IsOpen = false; DeleteCurrent_Click(sender, e); }
 
     private void ToggleMaximize()
     {
@@ -483,7 +553,6 @@ public partial class MainWindow : Window
     }
 
     private void SettingsButton_Click(object sender, RoutedEventArgs e) => OpenSettingsModal();
-    private void ConnectionPill_Click(object sender, MouseButtonEventArgs e) => OpenSettingsModal();
 
     public void OpenSettingsModal()
     {
@@ -748,6 +817,9 @@ public partial class MainWindow : Window
         }
         else if (e.Key == Key.Escape)
         {
+            if (ConnectionPopup.IsOpen) { ConnectionPopup.IsOpen = false; e.Handled = true; return; }
+            if (OverflowPopup.IsOpen) { OverflowPopup.IsOpen = false; e.Handled = true; return; }
+
             if (EditorCanvas.ActiveTool == EditorTool.Crop)
             {
                 EditorCanvas.CancelCrop();

@@ -14,6 +14,4 @@ public sealed class AppSettings
     public string DeviceName { get; set; } = Environment.MachineName;
     public string InstanceId { get; set; } = Guid.NewGuid().ToString("N")[..12];
     public string SaveFolder { get; set; } = Path.Combine(AppContext.BaseDirectory, "Captures");
-    public string ProxyUrl { get; set; } = "";
-    public string GitHubRepo { get; set; } = "NaUuuu/SnapBeam";
 }

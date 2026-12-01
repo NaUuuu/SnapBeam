@@ -9,7 +9,10 @@
     <UseWindowsForms>true</UseWindowsForms>
     <AssemblyName>SnapBeam</AssemblyName>
     <RootNamespace>SnapBeam</RootNamespace>
-    <Version>1.0.0</Version>
+    <Version>1.0.2</Version>
+    <AssemblyVersion>1.0.2.0</AssemblyVersion>
+    <FileVersion>1.0.2.0</FileVersion>
+    <InformationalVersion>1.0.2</InformationalVersion>
     <Product>SnapBeam</Product>
     <Description>Instant iPhone-to-Windows Camera Bridge &amp; Quick Editor</Description>
     <ApplicationIcon>..\assets\app.ico</ApplicationIcon>

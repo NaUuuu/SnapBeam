@@ -4,7 +4,7 @@
         xmlns:controls="clr-namespace:SnapBeam.Controls"
         Title="SnapBeam"
         Width="960" Height="700"
-        MinWidth="540" MinHeight="480"
+        MinWidth="460" MinHeight="480"
         WindowStartupLocation="CenterScreen"
         Background="#202020"
         Foreground="{StaticResource TextPrimaryBrush}"
@@ -45,31 +45,70 @@
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
 
-                    <!-- Left: App Icon + Responsive Title + Subtle Connection Status -->
+                    <!-- Left: App Icon + Minimalist Single LED Status Indicator -->
                     <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,4,0">
-                        <Image Source="pack://application:,,,/app.ico" Width="18" Height="18" Margin="0,0,7,0"
+                        <Image Source="pack://application:,,,/app.ico" Width="18" Height="18" Margin="0,0,6,0"
                                RenderOptions.BitmapScalingMode="HighQuality" />
-                        <TextBlock x:Name="AppTitleText" Text="SnapBeam" FontSize="12.5" FontWeight="SemiBold"
-                                   Foreground="{StaticResource TextPrimaryBrush}" VerticalAlignment="Center" Margin="0,0,8,0" />
 
-                        <Border x:Name="ConnectionPill"
-                                Background="#2B2B2B" BorderBrush="#3C3C3C" BorderThickness="1"
-                                CornerRadius="10" Padding="7,3" VerticalAlignment="Center"
-                                Cursor="Hand" MouseLeftButtonUp="ConnectionPill_Click"
-                                ToolTip="点击查看局域网地址与扫码配对">
-                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                <Ellipse x:Name="ConnectionDot" Width="6.5" Height="6.5" Fill="#888888" />
-                                <TextBlock x:Name="ConnectionStatusText" Text="局域网待命"
-                                           FontSize="11" Foreground="{StaticResource TextSecondaryBrush}"
-                                           Margin="5,0,0,0" />
-                            </StackPanel>
-                        </Border>
+                        <Button x:Name="ConnectionLedBtn"
+                                Style="{StaticResource CommandIconButtonStyle}"
+                                Width="28" Height="28" MinWidth="28" Padding="0"
+                                Click="ConnectionLedBtn_Click"
+                                ToolTip="局域网待命（点击查看连接详情）">
+                            <Grid Width="16" Height="16">
+                                <Ellipse x:Name="ConnectionDotHalo" Width="14" Height="14" Fill="#006CCB5F" />
+                                <Ellipse x:Name="ConnectionDot" Width="8" Height="8" Fill="#8A8A8A" />
+                            </Grid>
+                        </Button>
+
+                        <!-- Connection Details Flyout Popup -->
+                        <Popup x:Name="ConnectionPopup"
+                               PlacementTarget="{Binding ElementName=ConnectionLedBtn}"
+                               Placement="Bottom"
+                               VerticalOffset="6"
+                               StaysOpen="False"
+                               AllowsTransparency="True">
+                            <Border Background="#2C2C2C" BorderBrush="#444444" BorderThickness="1"
+                                    CornerRadius="8" Padding="16,14" Width="264" Margin="6">
+                                <Border.Effect>
+                                    <DropShadowEffect BlurRadius="18" ShadowDepth="4" Opacity="0.5" Color="Black" />
+                                </Border.Effect>
+                                <StackPanel>
+                                    <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
+                                        <Ellipse x:Name="PopupStatusDot" Width="8" Height="8" Fill="#8A8A8A" Margin="0,0,8,0" />
+                                        <TextBlock x:Name="PopupStatusTitle" Text="局域网待命"
+                                                   FontSize="13.5" FontWeight="SemiBold" Foreground="White" />
+                                    </StackPanel>
+
+                                    <TextBlock x:Name="PopupStatusDetail" Text="等待 iPhone 连接..."
+                                               FontSize="12" Foreground="{StaticResource TextSecondaryBrush}"
+                                               TextWrapping="Wrap" Margin="0,0,0,10" />
+
+                                    <Border Background="#222222" BorderBrush="#3A3A3A" BorderThickness="1"
+                                            CornerRadius="6" Padding="10,7" Margin="0,0,0,12">
+                                        <StackPanel>
+                                            <TextBlock x:Name="PopupPcNameText" FontSize="11.5" Foreground="{StaticResource TextMutedBrush}" />
+                                            <TextBlock x:Name="PopupLanAddrText" FontSize="12.5" FontFamily="Consolas, Segoe UI"
+                                                       Foreground="#60CDFF" Margin="0,2,0,0" />
+                                        </StackPanel>
+                                    </Border>
+
+                                    <Border Background="White" CornerRadius="7" Padding="6" HorizontalAlignment="Center" Margin="0,0,0,12">
+                                        <Image x:Name="PopupQrImage" Width="116" Height="116" RenderOptions.BitmapScalingMode="NearestNeighbor" />
+                                    </Border>
+
+                                    <Button Content="打开网络与防火墙设置" Style="{StaticResource SurfaceButtonStyle}"
+                                            Click="PopupOpenSettings_Click" />
+                                </StackPanel>
+                            </Border>
+                        </Popup>
                     </StackPanel>
 
-                    <!-- Center: Windows 11 Photos Command Toolbar -->
+                    <!-- Center: Responsive Windows 11 Photos Command Toolbar with Auto Overflow "..." -->
                     <StackPanel Grid.Column="1" x:Name="TopCommandBar"
                                 Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center"
                                 Visibility="Collapsed">
+                        <!-- Core Primary Actions (always visible) -->
                         <Button x:Name="CropCmdBtn" Style="{StaticResource CommandIconButtonStyle}"
                                 ToolTip="裁剪照片" Click="CropCmd_Click">
                             <StackPanel Orientation="Horizontal">
@@ -78,12 +117,12 @@
                             </StackPanel>
                         </Button>
 
-                        <Button Style="{StaticResource CommandIconButtonStyle}"
+                        <Button x:Name="RotateCmdBtn" Style="{StaticResource CommandIconButtonStyle}"
                                 ToolTip="顺时针旋转 90°" Click="RotateRight_Click">
                             <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE7AD;" FontSize="14" />
                         </Button>
 
-                        <Button Style="{StaticResource CommandIconButtonStyle}"
+                        <Button x:Name="FlipCmdBtn" Style="{StaticResource CommandIconButtonStyle}"
                                 ToolTip="水平翻转" Click="FlipH_Click">
                             <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE8AB;" FontSize="14" />
                         </Button>
@@ -96,7 +135,7 @@
                             </StackPanel>
                         </Button>
 
-                        <Rectangle Width="1" Height="16" Fill="#3A3A3A" Margin="4,0" />
+                        <Rectangle x:Name="UndoDivider" Width="1" Height="16" Fill="#3A3A3A" Margin="4,0" />
 
                         <Button x:Name="UndoBtn" Style="{StaticResource CommandIconButtonStyle}"
                                 ToolTip="撤销 (Ctrl+Z)" Click="Undo_Click" IsEnabled="False">
@@ -107,7 +146,7 @@
                             <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE7A6;" FontSize="13.5" />
                         </Button>
 
-                        <Rectangle Width="1" Height="16" Fill="#3A3A3A" Margin="4,0" />
+                        <Rectangle x:Name="ActionDivider" Width="1" Height="16" Fill="#3A3A3A" Margin="4,0" />
 
                         <!-- Always-ready Direct Drag Pill -->
                         <Border x:Name="DragOutPill"
@@ -124,7 +163,7 @@
                             </StackPanel>
                         </Border>
 
-                        <Button Style="{StaticResource CommandIconButtonStyle}"
+                        <Button x:Name="CopyCmdBtn" Style="{StaticResource CommandIconButtonStyle}"
                                 ToolTip="复制图片 (Ctrl+C)" Click="CopyImage_Click">
                             <StackPanel Orientation="Horizontal">
                                 <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE8C8;" FontSize="13.5" VerticalAlignment="Center" />
@@ -132,15 +171,85 @@
                             </StackPanel>
                         </Button>
 
-                        <Button Style="{StaticResource CommandIconButtonStyle}"
+                        <Button x:Name="SaveAsCmdBtn" Style="{StaticResource CommandIconButtonStyle}"
                                 ToolTip="另存为... (Ctrl+S)" Click="SaveAs_Click">
                             <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE74E;" FontSize="14" />
                         </Button>
 
-                        <Button Style="{StaticResource CommandIconButtonStyle}"
+                        <Button x:Name="DeleteCmdBtn" Style="{StaticResource CommandIconButtonStyle}"
                                 ToolTip="删除照片 (Del)" Click="DeleteCurrent_Click">
                             <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE74D;" FontSize="14" />
                         </Button>
+
+                        <!-- Dynamic "..." More Overflow Button (shown automatically when window is narrow) -->
+                        <Button x:Name="MoreOverflowBtn" Style="{StaticResource CommandIconButtonStyle}"
+                                Visibility="Collapsed"
+                                ToolTip="更多操作" Click="MoreOverflowBtn_Click">
+                            <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE712;" FontSize="15" />
+                        </Button>
+
+                        <!-- Win11 Dark Fluent Overflow Flyout Menu -->
+                        <Popup x:Name="OverflowPopup"
+                               PlacementTarget="{Binding ElementName=MoreOverflowBtn}"
+                               Placement="Bottom"
+                               VerticalOffset="6"
+                               StaysOpen="False"
+                               AllowsTransparency="True">
+                            <Border Background="#2C2C2C" BorderBrush="#444444" BorderThickness="1"
+                                    CornerRadius="8" Padding="5" MinWidth="176" Margin="6">
+                                <Border.Effect>
+                                    <DropShadowEffect BlurRadius="16" ShadowDepth="4" Opacity="0.5" Color="Black" />
+                                </Border.Effect>
+                                <StackPanel>
+                                    <Button x:Name="MenuRotateBtn" Style="{StaticResource OverflowMenuItemStyle}" Click="MenuRotate_Click">
+                                        <DockPanel>
+                                            <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE7AD;" Width="22" VerticalAlignment="Center" />
+                                            <TextBlock Text="顺时针旋转 90°" VerticalAlignment="Center" />
+                                        </DockPanel>
+                                    </Button>
+                                    <Button x:Name="MenuFlipBtn" Style="{StaticResource OverflowMenuItemStyle}" Click="MenuFlip_Click">
+                                        <DockPanel>
+                                            <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE8AB;" Width="22" VerticalAlignment="Center" />
+                                            <TextBlock Text="水平翻转" VerticalAlignment="Center" />
+                                        </DockPanel>
+                                    </Button>
+                                    <Button x:Name="MenuUndoBtn" Style="{StaticResource OverflowMenuItemStyle}" Click="MenuUndo_Click">
+                                        <DockPanel>
+                                            <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE7A7;" Width="22" VerticalAlignment="Center" />
+                                            <TextBlock Text="Ctrl+Z" DockPanel.Dock="Right" FontSize="11" Foreground="{StaticResource TextMutedBrush}" VerticalAlignment="Center" Margin="14,0,0,0" />
+                                            <TextBlock Text="撤销" VerticalAlignment="Center" />
+                                        </DockPanel>
+                                    </Button>
+                                    <Button x:Name="MenuRedoBtn" Style="{StaticResource OverflowMenuItemStyle}" Click="MenuRedo_Click">
+                                        <DockPanel>
+                                            <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE7A6;" Width="22" VerticalAlignment="Center" />
+                                            <TextBlock Text="Ctrl+Y" DockPanel.Dock="Right" FontSize="11" Foreground="{StaticResource TextMutedBrush}" VerticalAlignment="Center" Margin="14,0,0,0" />
+                                            <TextBlock Text="重做" VerticalAlignment="Center" />
+                                        </DockPanel>
+                                    </Button>
+                                    <Button x:Name="MenuSaveAsBtn" Style="{StaticResource OverflowMenuItemStyle}" Click="MenuSaveAs_Click">
+                                        <DockPanel>
+                                            <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE74E;" Width="22" VerticalAlignment="Center" />
+                                            <TextBlock Text="Ctrl+S" DockPanel.Dock="Right" FontSize="11" Foreground="{StaticResource TextMutedBrush}" VerticalAlignment="Center" Margin="14,0,0,0" />
+                                            <TextBlock Text="另存为..." VerticalAlignment="Center" />
+                                        </DockPanel>
+                                    </Button>
+                                    <Button x:Name="MenuPinBtn" Style="{StaticResource OverflowMenuItemStyle}" Click="MenuPin_Click">
+                                        <DockPanel>
+                                            <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE718;" Width="22" VerticalAlignment="Center" />
+                                            <TextBlock x:Name="MenuPinLabel" Text="窗口置顶" VerticalAlignment="Center" />
+                                        </DockPanel>
+                                    </Button>
+                                    <Button x:Name="MenuDeleteBtn" Style="{StaticResource OverflowMenuItemStyle}" Click="MenuDelete_Click">
+                                        <DockPanel>
+                                            <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE74D;" Width="22" Foreground="#FF99A4" VerticalAlignment="Center" />
+                                            <TextBlock Text="Del" DockPanel.Dock="Right" FontSize="11" Foreground="{StaticResource TextMutedBrush}" VerticalAlignment="Center" Margin="14,0,0,0" />
+                                            <TextBlock Text="删除照片" Foreground="#FF99A4" VerticalAlignment="Center" />
+                                        </DockPanel>
+                                    </Button>
+                                </StackPanel>
+                            </Border>
+                        </Popup>
                     </StackPanel>
 
                     <!-- Right: Utility + Official Win11 Window Controls -->
@@ -170,77 +279,77 @@
             <Grid Grid.Row="1" Background="#252525">
                 <!-- 2A. Crop Mode Sub-Bar -->
                 <Border x:Name="CropSubBar" Visibility="Collapsed"
-                        BorderBrush="#323232" BorderThickness="0,0,0,1" Padding="12,7">
+                        BorderBrush="#323232" BorderThickness="0,0,0,1" Padding="10,7">
                     <DockPanel LastChildFill="False">
                         <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
-                            <Button x:Name="RatioFreeBtn" Content="自由" Style="{StaticResource CommandIconButtonStyle}" Click="CropAspect_Click" Tag="Free" />
-                            <Button x:Name="RatioOrigBtn" Content="原始" Style="{StaticResource CommandIconButtonStyle}" Click="CropAspect_Click" Tag="Original" />
-                            <Button x:Name="Ratio1x1Btn" Content="1:1" Style="{StaticResource CommandIconButtonStyle}" Click="CropAspect_Click" Tag="Square1x1" />
-                            <Button x:Name="Ratio4x3Btn" Content="4:3" Style="{StaticResource CommandIconButtonStyle}" Click="CropAspect_Click" Tag="Ratio4x3" />
-                            <Button x:Name="Ratio16x9Btn" Content="16:9" Style="{StaticResource CommandIconButtonStyle}" Click="CropAspect_Click" Tag="Ratio16x9" />
-                            <Button Content="重置" Style="{StaticResource CommandIconButtonStyle}" Click="ResetCrop_Click" Margin="2,0,0,0" />
+                            <Button x:Name="RatioFreeBtn" Content="自由" Style="{StaticResource CommandIconButtonStyle}" MinWidth="32" Padding="6,0" Click="CropAspect_Click" Tag="Free" />
+                            <Button x:Name="RatioOrigBtn" Content="原始" Style="{StaticResource CommandIconButtonStyle}" MinWidth="32" Padding="6,0" Click="CropAspect_Click" Tag="Original" />
+                            <Button x:Name="Ratio1x1Btn" Content="1:1" Style="{StaticResource CommandIconButtonStyle}" MinWidth="30" Padding="6,0" Click="CropAspect_Click" Tag="Square1x1" />
+                            <Button x:Name="Ratio4x3Btn" Content="4:3" Style="{StaticResource CommandIconButtonStyle}" MinWidth="30" Padding="6,0" Click="CropAspect_Click" Tag="Ratio4x3" />
+                            <Button x:Name="Ratio16x9Btn" Content="16:9" Style="{StaticResource CommandIconButtonStyle}" MinWidth="32" Padding="6,0" Click="CropAspect_Click" Tag="Ratio16x9" />
+                            <Button Content="重置" Style="{StaticResource CommandIconButtonStyle}" MinWidth="32" Padding="6,0" Click="ResetCrop_Click" />
                         </StackPanel>
 
                         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                            <Button Content="取消" Style="{StaticResource SurfaceButtonStyle}" Margin="0,0,8,0" Click="CancelCrop_Click" />
-                            <Button Content="应用裁剪" Style="{StaticResource PrimaryButtonStyle}" Click="ApplyCrop_Click" />
+                            <Button Content="取消" Style="{StaticResource SurfaceButtonStyle}" Padding="10,5" Margin="0,0,6,0" Click="CancelCrop_Click" />
+                            <Button Content="应用裁剪" Style="{StaticResource PrimaryButtonStyle}" Padding="12,5" Click="ApplyCrop_Click" />
                         </StackPanel>
                     </DockPanel>
                 </Border>
 
                 <!-- 2B. Markup (Annotation) Sub-Bar -->
                 <Border x:Name="MarkupSubBar" Visibility="Collapsed"
-                        BorderBrush="#323232" BorderThickness="0,0,0,1" Padding="12,6">
+                        BorderBrush="#323232" BorderThickness="0,0,0,1" Padding="10,6">
                     <DockPanel LastChildFill="False">
                         <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
-                            <Button x:Name="ToolPenBtn" Style="{StaticResource CommandIconButtonStyle}" ToolTip="画笔" Click="ToolButton_Click" Tag="Pen">
+                            <Button x:Name="ToolPenBtn" Style="{StaticResource CommandIconButtonStyle}" MinWidth="30" Padding="6,0" ToolTip="画笔" Click="ToolButton_Click" Tag="Pen">
                                 <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xED63;" FontSize="14" />
                             </Button>
-                            <Button x:Name="ToolArrowBtn" Style="{StaticResource CommandIconButtonStyle}" ToolTip="箭头" Click="ToolButton_Click" Tag="Arrow">
+                            <Button x:Name="ToolArrowBtn" Style="{StaticResource CommandIconButtonStyle}" MinWidth="30" Padding="6,0" ToolTip="箭头" Click="ToolButton_Click" Tag="Arrow">
                                 <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE72A;" FontSize="14" />
                             </Button>
-                            <Button x:Name="ToolRectBtn" Style="{StaticResource CommandIconButtonStyle}" ToolTip="矩形框" Click="ToolButton_Click" Tag="Rectangle">
+                            <Button x:Name="ToolRectBtn" Style="{StaticResource CommandIconButtonStyle}" MinWidth="30" Padding="6,0" ToolTip="矩形框" Click="ToolButton_Click" Tag="Rectangle">
                                 <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE739;" FontSize="14" />
                             </Button>
-                            <Button x:Name="ToolMosaicBtn" Style="{StaticResource CommandIconButtonStyle}" ToolTip="马赛克打码" Click="ToolButton_Click" Tag="Mosaic">
+                            <Button x:Name="ToolMosaicBtn" Style="{StaticResource CommandIconButtonStyle}" MinWidth="30" Padding="6,0" ToolTip="马赛克打码" Click="ToolButton_Click" Tag="Mosaic">
                                 <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE80A;" FontSize="14" />
                             </Button>
-                            <Button x:Name="ToolTextBtn" Style="{StaticResource CommandIconButtonStyle}" ToolTip="文字" Click="ToolButton_Click" Tag="Text">
+                            <Button x:Name="ToolTextBtn" Style="{StaticResource CommandIconButtonStyle}" MinWidth="30" Padding="6,0" ToolTip="文字" Click="ToolButton_Click" Tag="Text">
                                 <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE8D2;" FontSize="14" />
                             </Button>
 
-                            <Rectangle Width="1" Height="16" Fill="#3D3D3D" Margin="6,0" />
+                            <Rectangle Width="1" Height="16" Fill="#3D3D3D" Margin="5,0" />
 
                             <StackPanel x:Name="ColorSwatchesPanel" Orientation="Horizontal" VerticalAlignment="Center">
-                                <Button Width="22" Height="22" Margin="2,0" Click="ColorSwatch_Click" Tag="#EF4444" Style="{StaticResource CommandIconButtonStyle}" Padding="0" MinWidth="22">
-                                    <Ellipse Width="13" Height="13" Fill="#EF4444" Stroke="White" StrokeThickness="1.5" />
+                                <Button Width="20" Height="22" Margin="1.5,0" Click="ColorSwatch_Click" Tag="#EF4444" Style="{StaticResource CommandIconButtonStyle}" Padding="0" MinWidth="20">
+                                    <Ellipse Width="12" Height="12" Fill="#EF4444" Stroke="White" StrokeThickness="1.5" />
                                 </Button>
-                                <Button Width="22" Height="22" Margin="2,0" Click="ColorSwatch_Click" Tag="#F59E0B" Style="{StaticResource CommandIconButtonStyle}" Padding="0" MinWidth="22">
-                                    <Ellipse Width="13" Height="13" Fill="#F59E0B" />
+                                <Button Width="20" Height="22" Margin="1.5,0" Click="ColorSwatch_Click" Tag="#F59E0B" Style="{StaticResource CommandIconButtonStyle}" Padding="0" MinWidth="20">
+                                    <Ellipse Width="12" Height="12" Fill="#F59E0B" />
                                 </Button>
-                                <Button Width="22" Height="22" Margin="2,0" Click="ColorSwatch_Click" Tag="#10B981" Style="{StaticResource CommandIconButtonStyle}" Padding="0" MinWidth="22">
-                                    <Ellipse Width="13" Height="13" Fill="#10B981" />
+                                <Button Width="20" Height="22" Margin="1.5,0" Click="ColorSwatch_Click" Tag="#10B981" Style="{StaticResource CommandIconButtonStyle}" Padding="0" MinWidth="20">
+                                    <Ellipse Width="12" Height="12" Fill="#10B981" />
                                 </Button>
-                                <Button Width="22" Height="22" Margin="2,0" Click="ColorSwatch_Click" Tag="#60CDFF" Style="{StaticResource CommandIconButtonStyle}" Padding="0" MinWidth="22">
-                                    <Ellipse Width="13" Height="13" Fill="#60CDFF" />
+                                <Button Width="20" Height="22" Margin="1.5,0" Click="ColorSwatch_Click" Tag="#60CDFF" Style="{StaticResource CommandIconButtonStyle}" Padding="0" MinWidth="20">
+                                    <Ellipse Width="12" Height="12" Fill="#60CDFF" />
                                 </Button>
-                                <Button Width="22" Height="22" Margin="2,0" Click="ColorSwatch_Click" Tag="#FFFFFF" Style="{StaticResource CommandIconButtonStyle}" Padding="0" MinWidth="22">
-                                    <Ellipse Width="13" Height="13" Fill="#FFFFFF" />
+                                <Button Width="20" Height="22" Margin="1.5,0" Click="ColorSwatch_Click" Tag="#FFFFFF" Style="{StaticResource CommandIconButtonStyle}" Padding="0" MinWidth="20">
+                                    <Ellipse Width="12" Height="12" Fill="#FFFFFF" />
                                 </Button>
-                                <Button Width="22" Height="22" Margin="2,0" Click="ColorSwatch_Click" Tag="#111111" Style="{StaticResource CommandIconButtonStyle}" Padding="0" MinWidth="22">
-                                    <Ellipse Width="13" Height="13" Fill="#111111" Stroke="#888888" StrokeThickness="1" />
+                                <Button Width="20" Height="22" Margin="1.5,0" Click="ColorSwatch_Click" Tag="#111111" Style="{StaticResource CommandIconButtonStyle}" Padding="0" MinWidth="20">
+                                    <Ellipse Width="12" Height="12" Fill="#111111" Stroke="#888888" StrokeThickness="1" />
                                 </Button>
                             </StackPanel>
 
-                            <Rectangle Width="1" Height="16" Fill="#3D3D3D" Margin="6,0" />
+                            <Rectangle Width="1" Height="16" Fill="#3D3D3D" Margin="5,0" />
 
-                            <Button x:Name="SizeThinBtn" Content="细" Style="{StaticResource CommandIconButtonStyle}" MinWidth="28" Padding="6,0" Click="StrokeSize_Click" Tag="3" />
-                            <Button x:Name="SizeMedBtn" Content="中" Style="{StaticResource CommandIconButtonStyle}" MinWidth="28" Padding="6,0" Click="StrokeSize_Click" Tag="5" />
-                            <Button x:Name="SizeThickBtn" Content="粗" Style="{StaticResource CommandIconButtonStyle}" MinWidth="28" Padding="6,0" Click="StrokeSize_Click" Tag="9" />
+                            <Button x:Name="SizeThinBtn" Content="细" Style="{StaticResource CommandIconButtonStyle}" MinWidth="24" Padding="5,0" Click="StrokeSize_Click" Tag="3" />
+                            <Button x:Name="SizeMedBtn" Content="中" Style="{StaticResource CommandIconButtonStyle}" MinWidth="24" Padding="5,0" Click="StrokeSize_Click" Tag="5" />
+                            <Button x:Name="SizeThickBtn" Content="粗" Style="{StaticResource CommandIconButtonStyle}" MinWidth="24" Padding="5,0" Click="StrokeSize_Click" Tag="9" />
                         </StackPanel>
 
                         <Button DockPanel.Dock="Right" Content="完成" Style="{StaticResource PrimaryButtonStyle}"
-                                VerticalAlignment="Center" Padding="12,5" Click="ExitMarkup_Click" />
+                                VerticalAlignment="Center" Padding="10,5" Click="ExitMarkup_Click" />
                     </DockPanel>
                 </Border>
             </Grid>
@@ -283,7 +392,7 @@
                 </Border>
             </Grid>
 
-            <!-- 4. Collapsible Windows 11 Photos Filmstrip (Active Selection Ring + Slim ScrollBar) -->
+            <!-- 4. Collapsible Windows 11 Photos Filmstrip -->
             <Border x:Name="FilmstripPanel" Grid.Row="3" Background="#202020"
                     BorderBrush="#2D2D2D" BorderThickness="0,1,0,0" Padding="12,6,12,4" Height="74">
                 <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
@@ -343,7 +452,6 @@
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
 
-                    <!-- Left: Photo Metadata + History Count + Folder Shortcut -->
                     <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
                         <TextBlock x:Name="PhotoMetaText" FontSize="11.5" Foreground="{StaticResource TextSecondaryBrush}"
                                    VerticalAlignment="Center" Margin="0,0,10,0" TextTrimming="CharacterEllipsis" />
@@ -357,7 +465,6 @@
                         </Button>
                     </StackPanel>
 
-                    <!-- Right: Filmstrip Toggle + Modern Win11 Fluent Zoom Slider -->
                     <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                         <Button x:Name="FilmstripToggleBtn" Style="{StaticResource CommandIconButtonStyle}"
                                 Height="26" MinWidth="26" Padding="5,0" Margin="0,0,6,0"
@@ -372,7 +479,7 @@
                             <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE738;" FontSize="10.5" Foreground="{StaticResource TextSecondaryBrush}" />
                         </Button>
 
-                        <Slider x:Name="ZoomSlider" Width="106" Minimum="0.25" Maximum="4.0" Value="1.0"
+                        <Slider x:Name="ZoomSlider" Width="96" Minimum="0.25" Maximum="4.0" Value="1.0"
                                 SmallChange="0.1" LargeChange="0.25"
                                 VerticalAlignment="Center" Margin="4,0"
                                 ValueChanged="ZoomSlider_ValueChanged" />
