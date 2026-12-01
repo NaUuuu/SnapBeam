@@ -86,12 +86,11 @@ public partial class MainWindow : Window
         UpdateHistoryCount();
 
         if (_storageService.Photos.Count > 0)
-            SelectPhoto(_storageService.Photos[0]);
+            SelectPhoto(_storageService.Photos[0], adaptWindow: true);
     }
 
     private void Window_SourceInitialized(object? sender, EventArgs e)
     {
-        // Enable native Windows 11 rounded corners and immersive dark frame
         var hwnd = new WindowInteropHelper(this).Handle;
         if (hwnd == IntPtr.Zero) return;
         try
@@ -104,11 +103,29 @@ public partial class MainWindow : Window
         catch { }
     }
 
+    private void Window_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        UpdateResponsiveHeader();
+    }
+
+    private void UpdateResponsiveHeader()
+    {
+        double w = ActualWidth > 0 ? ActualWidth : Width;
+        // Gracefully compact header labels on narrow portrait windows so buttons never clip
+        AppTitleText.Visibility = w >= 790 ? Visibility.Visible : Visibility.Collapsed;
+        ConnectionStatusText.Visibility = w >= 690 ? Visibility.Visible : Visibility.Collapsed;
+        CropLabel.Visibility = w >= 720 ? Visibility.Visible : Visibility.Collapsed;
+        MarkupLabel.Visibility = w >= 720 ? Visibility.Visible : Visibility.Collapsed;
+        DragLabel.Visibility = w >= 610 ? Visibility.Visible : Visibility.Collapsed;
+        CopyLabel.Visibility = w >= 610 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
     public void AllowRealClose() => _allowClose = true;
 
     public void ShowAndPresentPhoto(CapturedPhoto photo, bool forcePopup)
     {
-        SelectPhoto(photo);
+        bool wasHidden = !IsVisible || WindowState == WindowState.Minimized;
+        SelectPhoto(photo, adaptWindow: true, centerOnScreen: wasHidden);
         ShowToast($"✓ 已收到来自 {photo.SourceDevice} 的照片");
 
         if (_settingsService.Settings.AutoCopyOnReceive)
@@ -144,8 +161,11 @@ public partial class MainWindow : Window
         }
     }
 
-    private void SelectPhoto(CapturedPhoto? photo)
+    private void SelectPhoto(CapturedPhoto? photo, bool adaptWindow = true, bool centerOnScreen = false)
     {
+        foreach (var item in _storageService.Photos)
+            item.IsSelected = ReferenceEquals(item, photo);
+
         _currentPhoto = photo;
         _isMarkupOpen = false;
         MarkupSubBar.Visibility = Visibility.Collapsed;
@@ -176,6 +196,101 @@ public partial class MainWindow : Window
         TopCommandBar.Visibility = Visibility.Visible;
         UpdateHeaderModeHighlights();
         UpdatePhotoMetaText();
+
+        if (adaptWindow)
+            AdaptWindowToPhotoAspect(bmp.PixelWidth, bmp.PixelHeight, centerOnScreen);
+    }
+
+    /// <summary>
+    /// Smoothly adapts the popup window dimensions to closely fit the photo's aspect ratio
+    /// (tall &amp; sleek for portrait iPhone shots, balanced &amp; wide for landscape shots),
+    /// while respecting DPI scaling and staying cleanly inside the active monitor work area.
+    /// </summary>
+    private void AdaptWindowToPhotoAspect(int pixelWidth, int pixelHeight, bool centerOnScreen = false)
+    {
+        if (WindowState == WindowState.Maximized || pixelWidth <= 0 || pixelHeight <= 0)
+            return;
+
+        Rect workArea = GetCurrentMonitorWorkAreaDip();
+
+        double chromeW = 36; // canvas horizontal padding + window border
+        double chromeH = 46 + 36 + 36 + (FilmstripPanel.Visibility == Visibility.Visible ? 74 : 0);
+
+        double maxWinW = Math.Max(MinWidth, workArea.Width * 0.80);
+        double maxWinH = Math.Max(MinHeight, workArea.Height * 0.86);
+
+        double maxCanvasW = Math.Max(200, maxWinW - chromeW);
+        double maxCanvasH = Math.Max(200, maxWinH - chromeH);
+
+        double aspect = (double)pixelWidth / pixelHeight;
+        double targetCanvasW, targetCanvasH;
+
+        if (aspect < 0.92)
+        {
+            // Portrait photo: fill comfortable vertical height, shrink width tightly to aspect
+            targetCanvasH = Math.Min(maxCanvasH, Math.Max(460, workArea.Height * 0.68));
+            targetCanvasW = targetCanvasH * aspect;
+        }
+        else if (aspect > 1.15)
+        {
+            // Landscape photo: fill comfortable width, match height tightly to aspect
+            targetCanvasW = Math.Min(maxCanvasW, Math.Max(680, workArea.Width * 0.62));
+            targetCanvasH = targetCanvasW / aspect;
+        }
+        else
+        {
+            // Square-ish photo
+            double side = Math.Min(Math.Min(maxCanvasW, maxCanvasH), workArea.Height * 0.64);
+            targetCanvasW = side * Math.Min(aspect, 1.0);
+            targetCanvasH = side / Math.Max(aspect, 1.0);
+        }
+
+        // Scale down proportionally if either dimension exceeds max canvas bounds
+        double fitScale = Math.Min(1.0, Math.Min(maxCanvasW / Math.Max(1, targetCanvasW), maxCanvasH / Math.Max(1, targetCanvasH)));
+        targetCanvasW *= fitScale;
+        targetCanvasH *= fitScale;
+
+        double newW = Math.Clamp(Math.Round(targetCanvasW + chromeW), MinWidth, maxWinW);
+        double newH = Math.Clamp(Math.Round(targetCanvasH + chromeH), MinHeight, maxWinH);
+
+        // Preserve center point or center on monitor when popping up from tray
+        double prevCenterX = (IsVisible && !centerOnScreen && !double.IsNaN(Left))
+            ? Left + ActualWidth / 2.0
+            : workArea.Left + workArea.Width / 2.0;
+        double prevCenterY = (IsVisible && !centerOnScreen && !double.IsNaN(Top))
+            ? Top + ActualHeight / 2.0
+            : workArea.Top + workArea.Height / 2.0;
+
+        Width = newW;
+        Height = newH;
+
+        Left = Math.Clamp(Math.Round(prevCenterX - newW / 2.0), workArea.Left + 8, Math.Max(workArea.Left + 8, workArea.Right - newW - 8));
+        Top = Math.Clamp(Math.Round(prevCenterY - newH / 2.0), workArea.Top + 8, Math.Max(workArea.Top + 8, workArea.Bottom - newH - 8));
+
+        UpdateResponsiveHeader();
+    }
+
+    private Rect GetCurrentMonitorWorkAreaDip()
+    {
+        try
+        {
+            var hwnd = new WindowInteropHelper(this).Handle;
+            var screen = hwnd != IntPtr.Zero
+                ? System.Windows.Forms.Screen.FromHandle(hwnd)
+                : System.Windows.Forms.Screen.PrimaryScreen;
+
+            if (screen is not null)
+            {
+                var dpi = VisualTreeHelper.GetDpi(this);
+                double sx = dpi.DpiScaleX > 0 ? dpi.DpiScaleX : 1.0;
+                double sy = dpi.DpiScaleY > 0 ? dpi.DpiScaleY : 1.0;
+                var wa = screen.WorkingArea;
+                return new Rect(wa.Left / sx, wa.Top / sy, wa.Width / sx, wa.Height / sy);
+            }
+        }
+        catch { }
+
+        return SystemParameters.WorkArea;
     }
 
     private void UpdatePhotoMetaText()
@@ -185,7 +300,7 @@ public partial class MainWindow : Window
             PhotoMetaText.Text = "";
             return;
         }
-        PhotoMetaText.Text = $"{_currentPhoto.ResolutionText}   ·   {_currentPhoto.FileSizeText}   ·   {_currentPhoto.TimeText}";
+        PhotoMetaText.Text = $"{_currentPhoto.ResolutionText}  ·  {_currentPhoto.FileSizeText}  ·  {_currentPhoto.TimeText}";
     }
 
     private void UpdateHistoryCount()
@@ -413,6 +528,8 @@ public partial class MainWindow : Window
     {
         EditorCanvas.ApplyCrop();
         UpdateHeaderModeHighlights();
+        if (EditorCanvas.CurrentBitmap is { } bmp)
+            AdaptWindowToPhotoAspect(bmp.PixelWidth, bmp.PixelHeight);
     }
 
     private void CancelCrop_Click(object sender, RoutedEventArgs e)
@@ -467,7 +584,6 @@ public partial class MainWindow : Window
             var col = (System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(hex);
             EditorCanvas.StrokeColor = col;
 
-            // Update visual white selection ring on color dots
             foreach (var child in ColorSwatchesPanel.Children)
             {
                 if (child is System.Windows.Controls.Button b && b.Content is Ellipse el)
@@ -491,7 +607,13 @@ public partial class MainWindow : Window
         }
     }
 
-    private void RotateRight_Click(object sender, RoutedEventArgs e) => EditorCanvas.Rotate(90);
+    private void RotateRight_Click(object sender, RoutedEventArgs e)
+    {
+        EditorCanvas.Rotate(90);
+        if (EditorCanvas.CurrentBitmap is { } bmp)
+            AdaptWindowToPhotoAspect(bmp.PixelWidth, bmp.PixelHeight);
+    }
+
     private void FlipH_Click(object sender, RoutedEventArgs e) => EditorCanvas.FlipHorizontal();
     private void Undo_Click(object sender, RoutedEventArgs e) => EditorCanvas.Undo();
     private void Redo_Click(object sender, RoutedEventArgs e) => EditorCanvas.Redo();
@@ -530,9 +652,9 @@ public partial class MainWindow : Window
         _storageService.DeletePhoto(toDelete);
 
         if (_storageService.Photos.Count > 0)
-            SelectPhoto(_storageService.Photos[Math.Clamp(idx, 0, _storageService.Photos.Count - 1)]);
+            SelectPhoto(_storageService.Photos[Math.Clamp(idx, 0, _storageService.Photos.Count - 1)], adaptWindow: true);
         else
-            SelectPhoto(null);
+            SelectPhoto(null, adaptWindow: false);
 
         ShowToast("已删除照片");
     }
@@ -579,7 +701,7 @@ public partial class MainWindow : Window
     {
         if (_thumbDragCandidate is not null)
         {
-            SelectPhoto(_thumbDragCandidate);
+            SelectPhoto(_thumbDragCandidate, adaptWindow: true);
             _thumbDragCandidate = null;
         }
     }
@@ -620,6 +742,8 @@ public partial class MainWindow : Window
         {
             EditorCanvas.ApplyCrop();
             UpdateHeaderModeHighlights();
+            if (EditorCanvas.CurrentBitmap is { } bmp)
+                AdaptWindowToPhotoAspect(bmp.PixelWidth, bmp.PixelHeight);
             e.Handled = true;
         }
         else if (e.Key == Key.Escape)

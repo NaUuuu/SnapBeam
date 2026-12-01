@@ -223,7 +223,7 @@ public sealed class ImageEditorCanvas : Grid
             return;
         }
 
-        double pad = 28;
+        double pad = 16;
         double availW = Math.Max(40, ActualWidth - pad * 2);
         double availH = Math.Max(40, ActualHeight - pad * 2);
         double imgW = _currentBitmap.PixelWidth;

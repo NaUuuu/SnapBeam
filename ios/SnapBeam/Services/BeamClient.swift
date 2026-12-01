@@ -1,6 +1,7 @@
 import Foundation
 import UIKit
 import Network
+import Darwin
 
 enum ConnectionState: Equatable {
     case searching
@@ -16,10 +17,9 @@ enum UploadFeedback: Equatable {
 }
 
 /// Handles ultra-fast connection to Windows SnapBeam:
-/// - Instant cached-IP /ping reconnect (<50ms) on launch
-/// - Automatic failover to DiscoveryService (mDNS + UDP Broadcast)
-/// - Persistent WebSocket for live PC presence
-/// - Fast keep-alive HTTP POST /upload for raw binary JPEG transfer (zero disk persistence!)
+/// - Instant cached-IP /ping reconnect (<50ms) on launch & foreground resume
+/// - Cleanly releases all sockets, timers, and monitors on background to avoid iOS suspension crashes
+/// - Persistent WebSocket for live PC presence + fast HTTP POST /upload (memory only, never saved on iPhone)
 @MainActor
 final class BeamClient: ObservableObject {
     @Published private(set) var state: ConnectionState = .searching
@@ -30,42 +30,52 @@ final class BeamClient: ObservableObject {
     let discovery = DiscoveryService()
 
     private let cachedHostKey = "SnapBeam.LastConnectedHost.v1"
-    private let urlSession: URLSession
+    private var urlSession: URLSession
     private var webSocketTask: URLSessionWebSocketTask?
     private var heartbeatTimer: Timer?
     private var pathMonitor: NWPathMonitor?
     private var inFlightUploads = 0
     private var feedbackResetTask: Task<Void, Never>?
     private var isAttemptingConnect = false
+    private var isForeground = false
+    private var lifecycleGeneration: UInt64 = 0
 
     init() {
-        let config = URLSessionConfiguration.default
-        config.timeoutIntervalForRequest = 10
-        config.timeoutIntervalForResource = 25
-        config.waitsForConnectivity = false
-        config.httpMaximumConnectionsPerHost = 4
-        // Never use system HTTP proxy for direct LAN connections
-        config.connectionProxyDictionary = [:]
-        self.urlSession = URLSession(configuration: config)
+        signal(SIGPIPE, SIG_IGN)
+        self.urlSession = Self.makeSession()
 
         discovery.onHostDiscovered = { [weak self] host in
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self, self.isForeground else { return }
                 if case .connected = self.state {
                     return
                 }
                 await self.connect(to: host)
             }
         }
+    }
 
-        setupNetworkMonitor()
+    private static func makeSession() -> URLSession {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 10
+        config.timeoutIntervalForResource = 25
+        config.waitsForConnectivity = false
+        config.httpMaximumConnectionsPerHost = 4
+        config.connectionProxyDictionary = [:]
+        return URLSession(configuration: config)
     }
 
     func start() {
+        isForeground = true
+        lifecycleGeneration &+= 1
+        let gen = lifecycleGeneration
+
+        startNetworkMonitor()
+
         // 1) Fire instant cached-IP reconnect immediately at t=0ms
         if let cached = loadCachedHost() {
             Task { [weak self] in
-                await self?.tryFastReconnect(cached)
+                await self?.tryFastReconnect(cached, expectedGen: gen)
             }
         }
         // 2) Simultaneously run dual LAN discovery (mDNS + UDP broadcast)
@@ -73,35 +83,48 @@ final class BeamClient: ObservableObject {
     }
 
     func handleBecomeActive() {
-        if case .connected(let host) = state {
-            Task { [weak self] in
-                guard let self else { return }
-                let alive = await self.pingHost(host, timeout: 1.0)
-                if !alive {
-                    self.disconnectAndSearch()
-                }
-            }
-        } else {
-            start()
-        }
+        guard !isForeground else { return }
+        // Recreate a clean URLSession after background suspension so no revoked sockets are reused
+        urlSession.invalidateAndCancel()
+        urlSession = Self.makeSession()
+        isAttemptingConnect = false
+        state = .searching
+        start()
     }
 
     func handleEnterBackground() {
+        isForeground = false
+        lifecycleGeneration &+= 1
+        isAttemptingConnect = false
+
+        // Tear down ALL sockets, timers, and monitors cleanly before iOS suspends the app
+        feedbackResetTask?.cancel()
+        feedbackResetTask = nil
+        closeSocketOnly()
+        discovery.stop()
+        stopNetworkMonitor()
+        urlSession.invalidateAndCancel()
+        urlSession = Self.makeSession()
+
         // Clear volatile in-RAM preview thumbnail on background for strict privacy
         lastSentThumbnail = nil
+        inFlightUploads = 0
+        uploadFeedback = .idle
+        state = .searching
     }
 
-    private func setupNetworkMonitor() {
+    private func startNetworkMonitor() {
+        stopNetworkMonitor()
         let monitor = NWPathMonitor()
+        let expectedGen = lifecycleGeneration
         monitor.pathUpdateHandler = { [weak self] path in
-            if path.status == .satisfied {
-                Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    if case .searching = self.state {
-                        self.discovery.sendUdpProbeBurst()
-                        if let cached = self.loadCachedHost() {
-                            await self.tryFastReconnect(cached)
-                        }
+            guard path.status == .satisfied else { return }
+            Task { @MainActor [weak self] in
+                guard let self, self.isForeground, self.lifecycleGeneration == expectedGen else { return }
+                if case .searching = self.state {
+                    self.discovery.sendUdpProbeBurst()
+                    if let cached = self.loadCachedHost() {
+                        await self.tryFastReconnect(cached, expectedGen: expectedGen)
                     }
                 }
             }
@@ -110,14 +133,20 @@ final class BeamClient: ObservableObject {
         pathMonitor = monitor
     }
 
-    private func tryFastReconnect(_ host: DiscoveredHost) async {
-        guard !isAttemptingConnect else { return }
+    private func stopNetworkMonitor() {
+        pathMonitor?.cancel()
+        pathMonitor = nil
+    }
+
+    private func tryFastReconnect(_ host: DiscoveredHost, expectedGen: UInt64) async {
+        guard isForeground, lifecycleGeneration == expectedGen, !isAttemptingConnect else { return }
         if case .connected = state { return }
 
         state = .connecting(host.name)
         if await pingHost(host, timeout: 0.9) {
+            guard isForeground, lifecycleGeneration == expectedGen else { return }
             await connect(to: host)
-        } else if case .connecting = state {
+        } else if isForeground, lifecycleGeneration == expectedGen, case .connecting = state {
             state = .searching
             discovery.sendUdpProbeBurst()
         }
@@ -142,7 +171,6 @@ final class BeamClient: ObservableObject {
     }
 
     func connectFromQrPayload(_ payload: String) async -> Bool {
-        // Expected: snapbeam://192.168.1.10:45821?name=Desktop-PC
         guard let url = URL(string: payload),
               url.scheme?.lowercased() == "snapbeam",
               let ip = url.host,
@@ -155,19 +183,25 @@ final class BeamClient: ObservableObject {
     }
 
     func connect(to host: DiscoveredHost) async {
+        guard isForeground else { return }
         if case .connected(let current) = state, current.ip == host.ip && current.port == host.port {
             return
         }
         guard !isAttemptingConnect else { return }
         isAttemptingConnect = true
+        let expectedGen = lifecycleGeneration
         defer { isAttemptingConnect = false }
 
         closeSocketOnly()
         state = .connecting(host.name)
 
         guard let verified = await pingAndFetchHostInfo(host, timeout: 1.5),
+              isForeground,
+              lifecycleGeneration == expectedGen,
               let wsURL = verified.wsURL else {
-            state = .searching
+            if isForeground && lifecycleGeneration == expectedGen {
+                state = .searching
+            }
             return
         }
 
@@ -177,10 +211,9 @@ final class BeamClient: ObservableObject {
 
         saveCachedHost(verified)
         state = .connected(verified)
-        startHeartbeat()
-        listenWebSocket(ws, expectedHost: verified)
+        startHeartbeat(expectedGen: expectedGen)
+        listenWebSocket(ws, expectedHost: verified, expectedGen: expectedGen)
 
-        // Send friendly hello with actual device name
         let helloPayload: [String: String] = ["type": "hello", "device": UIDevice.current.name]
         if let data = try? JSONSerialization.data(withJSONObject: helloPayload),
            let str = String(data: data, encoding: .utf8) {
@@ -191,6 +224,7 @@ final class BeamClient: ObservableObject {
     func disconnectAndSearch() {
         closeSocketOnly()
         state = .searching
+        guard isForeground else { return }
         discovery.start()
         discovery.sendUdpProbeBurst()
     }
@@ -198,6 +232,7 @@ final class BeamClient: ObservableObject {
     // MARK: - Instant Photo Upload (Memory Only, Never Saved on iPhone)
 
     func sendPhoto(jpegData: Data, previewImage: UIImage?) {
+        guard isForeground else { return }
         guard case .connected(let host) = state,
               let base = host.httpBaseURL else {
             showTransientFeedback(.failed("尚未连接到电脑，请检查同一 Wi-Fi"))
@@ -221,10 +256,14 @@ final class BeamClient: ObservableObject {
         req.setValue(encodedDev, forHTTPHeaderField: "X-SnapBeam-Device")
         req.httpBody = jpegData
 
+        let expectedGen = lifecycleGeneration
+        let session = urlSession
+
         Task { [weak self] in
             guard let self else { return }
             do {
-                let (_, response) = try await self.urlSession.data(for: req)
+                let (_, response) = try await session.data(for: req)
+                guard self.isForeground, self.lifecycleGeneration == expectedGen else { return }
                 self.inFlightUploads = max(0, self.inFlightUploads - 1)
                 if let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) {
                     self.sentCountThisSession += 1
@@ -239,6 +278,7 @@ final class BeamClient: ObservableObject {
                     self.showTransientFeedback(.failed("电脑接收失败"))
                 }
             } catch {
+                guard self.isForeground, self.lifecycleGeneration == expectedGen else { return }
                 self.inFlightUploads = max(0, self.inFlightUploads - 1)
                 self.showTransientFeedback(.failed("连接中断，正在重连..."))
                 self.disconnectAndSearch()
@@ -277,8 +317,9 @@ final class BeamClient: ObservableObject {
         req.timeoutInterval = timeout
         req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
 
+        let session = urlSession
         do {
-            let (data, resp) = try await urlSession.data(for: req)
+            let (data, resp) = try await session.data(for: req)
             guard let http = resp as? HTTPURLResponse, http.statusCode == 200 else { return nil }
             let info = try? JSONDecoder().decode(PingResponse.self, from: data)
             return DiscoveredHost(
@@ -293,13 +334,16 @@ final class BeamClient: ObservableObject {
         }
     }
 
-    private func listenWebSocket(_ ws: URLSessionWebSocketTask, expectedHost: DiscoveredHost) {
+    private func listenWebSocket(_ ws: URLSessionWebSocketTask, expectedHost: DiscoveredHost, expectedGen: UInt64) {
         ws.receive { [weak self] result in
             Task { @MainActor [weak self] in
-                guard let self, self.webSocketTask === ws else { return }
+                guard let self,
+                      self.isForeground,
+                      self.lifecycleGeneration == expectedGen,
+                      self.webSocketTask === ws else { return }
                 switch result {
                 case .success:
-                    self.listenWebSocket(ws, expectedHost: expectedHost)
+                    self.listenWebSocket(ws, expectedHost: expectedHost, expectedGen: expectedGen)
                 case .failure:
                     if case .connected(let current) = self.state, current.id == expectedHost.id {
                         self.disconnectAndSearch()
@@ -309,15 +353,19 @@ final class BeamClient: ObservableObject {
         }
     }
 
-    private func startHeartbeat() {
+    private func startHeartbeat(expectedGen: UInt64) {
         heartbeatTimer?.invalidate()
         heartbeatTimer = Timer.scheduledTimer(withTimeInterval: 4.0, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self, let ws = self.webSocketTask else { return }
+                guard let self,
+                      self.isForeground,
+                      self.lifecycleGeneration == expectedGen,
+                      let ws = self.webSocketTask else { return }
                 ws.send(.string("{\"type\":\"ping\"}")) { [weak self] err in
                     if err != nil {
                         Task { @MainActor [weak self] in
-                            self?.disconnectAndSearch()
+                            guard let self, self.isForeground, self.lifecycleGeneration == expectedGen else { return }
+                            self.disconnectAndSearch()
                         }
                     }
                 }

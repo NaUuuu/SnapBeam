@@ -22,6 +22,7 @@ struct ZoomPreset: Identifiable, Equatable {
 
 /// Native AVFoundation camera engine modeled after Apple's iPhone Camera.
 /// Photos stay strictly in volatile memory — NEVER written to Photos Library or disk.
+/// Handles background suspension and media-server reset recovery cleanly.
 final class CameraService: NSObject, ObservableObject {
     let session = AVCaptureSession()
 
@@ -43,6 +44,53 @@ final class CameraService: NSObject, ObservableObject {
     private var currentDevice: AVCaptureDevice?
     private var baseWideZoomFactor: CGFloat = 1.0
     private var isConfigured = false
+    private var observersInstalled = false
+
+    override init() {
+        super.init()
+        installSessionObservers()
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    private func installSessionObservers() {
+        guard !observersInstalled else { return }
+        observersInstalled = true
+
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleRuntimeError(_:)),
+            name: .AVCaptureSessionRuntimeError,
+            object: session
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleInterruptionEnded(_:)),
+            name: .AVCaptureSessionInterruptionEnded,
+            object: session
+        )
+    }
+
+    @objc private func handleRuntimeError(_ notification: Notification) {
+        sessionQueue.async { [weak self] in
+            guard let self else { return }
+            if let err = notification.userInfo?[AVCaptureSessionErrorKey] as? AVError,
+               err.code == .mediaServicesWereReset {
+                self.isConfigured = false
+                self.setupSession(front: self.isUsingFrontCamera)
+                self.isConfigured = true
+            }
+            if !self.session.isRunning {
+                self.session.startRunning()
+            }
+        }
+    }
+
+    @objc private func handleInterruptionEnded(_ notification: Notification) {
+        startSession()
+    }
 
     func checkPermissionsAndStart() {
         switch AVCaptureDevice.authorizationStatus(for: .video) {
@@ -65,16 +113,39 @@ final class CameraService: NSObject, ObservableObject {
     }
 
     func startSession() {
+        guard AVCaptureDevice.authorizationStatus(for: .video) == .authorized else { return }
         sessionQueue.async { [weak self] in
-            guard let self, self.isConfigured, !self.session.isRunning else { return }
-            self.session.startRunning()
+            guard let self else { return }
+            if !self.isConfigured {
+                self.setupSession(front: self.isUsingFrontCamera)
+                self.isConfigured = true
+            }
+            if !self.session.isRunning {
+                self.session.startRunning()
+            }
         }
     }
 
     func stopSession() {
+        // Request brief background execution time so stopRunning() completes cleanly before iOS suspends
+        var bgTask: UIBackgroundTaskIdentifier = .invalid
+        bgTask = UIApplication.shared.beginBackgroundTask(withName: "SnapBeamStopCamera") {
+            if bgTask != .invalid {
+                UIApplication.shared.endBackgroundTask(bgTask)
+                bgTask = .invalid
+            }
+        }
+
         sessionQueue.async { [weak self] in
-            guard let self, self.session.isRunning else { return }
-            self.session.stopRunning()
+            if let self, self.session.isRunning {
+                self.session.stopRunning()
+            }
+            DispatchQueue.main.async {
+                if bgTask != .invalid {
+                    UIApplication.shared.endBackgroundTask(bgTask)
+                    bgTask = .invalid
+                }
+            }
         }
     }
 
@@ -130,7 +201,6 @@ final class CameraService: NSObject, ObservableObject {
             photoOutput.isHighResolutionCaptureEnabled = true
         }
 
-        // Compute true 1x wide lens base factor for virtual multi-camera devices
         var wideFactor: CGFloat = 1.0
         var presets: [ZoomPreset] = []
 
@@ -262,7 +332,7 @@ final class CameraService: NSObject, ObservableObject {
 
         let selectedFlash = flashMode
         sessionQueue.async { [weak self] in
-            guard let self else { return }
+            guard let self, self.session.isRunning else { return }
             let settings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.jpeg])
             if self.photoOutput.supportedFlashModes.contains(selectedFlash) && !self.isUsingFrontCamera {
                 settings.flashMode = selectedFlash
@@ -292,7 +362,6 @@ extension CameraService: AVCapturePhotoCaptureDelegate {
         guard error == nil, let rawData = photo.fileDataRepresentation() else { return }
         let compression = quality.jpegCompression
 
-        // Normalize orientation in RAM so Windows & all external desktop apps render upright immediately
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
             guard let uiImage = UIImage(data: rawData) else { return }

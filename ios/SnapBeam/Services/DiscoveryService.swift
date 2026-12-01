@@ -3,7 +3,9 @@ import Darwin
 
 /// Dual LAN discovery on iOS:
 /// 1) Native Bonjour / mDNS (_snapbeam._tcp) via NetServiceBrowser
-/// 2) UDP Broadcast Probe & Beacon Listener on port 45820
+/// 2) UDP Broadcast Probe & Beacon Listener on port 27450
+/// Safely tears down all sockets on background and recreates fresh sockets on foreground
+/// to prevent iOS background socket-reclaim / SIGPIPE crashes.
 final class DiscoveryService: NSObject, ObservableObject {
     @Published private(set) var hosts: [DiscoveredHost] = []
 
@@ -13,33 +15,61 @@ final class DiscoveryService: NSObject, ObservableObject {
     private var serviceBrowser: NetServiceBrowser?
     private var resolvingServices: [NetService] = []
 
+    private let stateLock = NSLock()
     private var udpSocket: Int32 = -1
-    private var udpListenQueue = DispatchQueue(label: "com.nauuuu.snapbeam.udp.listen", qos: .userInitiated)
-    private var probeTimer: DispatchSourceTimer?
     private var isRunning = false
+    private var generation: UInt64 = 0
+
+    private let udpListenQueue = DispatchQueue(label: "com.nauuuu.snapbeam.udp.listen", qos: .userInitiated)
+    private let udpSendQueue = DispatchQueue(label: "com.nauuuu.snapbeam.udp.send", qos: .userInitiated)
+    private var probeTimer: DispatchSourceTimer?
+
+    override init() {
+        super.init()
+        signal(SIGPIPE, SIG_IGN)
+    }
 
     func start() {
-        guard !isRunning else {
+        stateLock.lock()
+        if isRunning {
+            stateLock.unlock()
             sendUdpProbeBurst()
             return
         }
         isRunning = true
+        generation &+= 1
+        let activeGen = generation
+        stateLock.unlock()
+
         startBonjour()
-        startUdpDiscovery()
+        startUdpDiscovery(expectedGen: activeGen)
     }
 
     func stop() {
+        stateLock.lock()
         isRunning = false
-        serviceBrowser?.stop()
-        serviceBrowser = nil
-        resolvingServices.removeAll()
+        generation &+= 1
+        let fdToShutdown = udpSocket
+        stateLock.unlock()
+
+        if fdToShutdown >= 0 {
+            // Wake up any blocked recvfrom safely; actual close() happens on udpListenQueue
+            Darwin.shutdown(fdToShutdown, SHUT_RDWR)
+        }
 
         probeTimer?.cancel()
         probeTimer = nil
 
-        if udpSocket >= 0 {
-            close(udpSocket)
-            udpSocket = -1
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.serviceBrowser?.delegate = nil
+            self.serviceBrowser?.stop()
+            self.serviceBrowser = nil
+            for svc in self.resolvingServices {
+                svc.delegate = nil
+                svc.stop()
+            }
+            self.resolvingServices.removeAll()
         }
     }
 
@@ -47,11 +77,20 @@ final class DiscoveryService: NSObject, ObservableObject {
         stop()
     }
 
+    private func isCurrentGeneration(_ gen: UInt64) -> Bool {
+        stateLock.lock()
+        let ok = isRunning && generation == gen
+        stateLock.unlock()
+        return ok
+    }
+
     // MARK: - Bonjour (mDNS)
 
     private func startBonjour() {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
+            self.serviceBrowser?.delegate = nil
+            self.serviceBrowser?.stop()
             let browser = NetServiceBrowser()
             browser.delegate = self
             browser.searchForServices(ofType: "_snapbeam._tcp.", inDomain: "local.")
@@ -61,9 +100,10 @@ final class DiscoveryService: NSObject, ObservableObject {
 
     // MARK: - UDP Broadcast Discovery
 
-    private func startUdpDiscovery() {
+    private func startUdpDiscovery(expectedGen: UInt64) {
         udpListenQueue.async { [weak self] in
-            guard let self else { return }
+            guard let self, self.isCurrentGeneration(expectedGen) else { return }
+
             let fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
             guard fd >= 0 else { return }
 
@@ -71,6 +111,11 @@ final class DiscoveryService: NSObject, ObservableObject {
             setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
             setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &yes, socklen_t(MemoryLayout<Int32>.size))
             setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &yes, socklen_t(MemoryLayout<Int32>.size))
+            setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, socklen_t(MemoryLayout<Int32>.size))
+
+            // 500ms receive timeout so loop exits cleanly on stop without hanging or racing fd reuse
+            var tv = timeval(tv_sec: 0, tv_usec: 500_000)
+            setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
 
             var addr = sockaddr_in()
             addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
@@ -85,7 +130,6 @@ final class DiscoveryService: NSObject, ObservableObject {
             }
 
             if bindRes != 0 {
-                // Fallback: bind to ephemeral port so we can still send probes & receive unicast replies
                 addr.sin_port = 0
                 _ = withUnsafePointer(to: &addr) {
                     $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
@@ -94,12 +138,20 @@ final class DiscoveryService: NSObject, ObservableObject {
                 }
             }
 
+            self.stateLock.lock()
+            if !self.isRunning || self.generation != expectedGen {
+                self.stateLock.unlock()
+                Darwin.close(fd)
+                return
+            }
             self.udpSocket = fd
-            self.startProbeTimer()
+            self.stateLock.unlock()
+
+            self.startProbeTimer(expectedGen: expectedGen)
             self.sendUdpProbeBurst()
 
             var buffer = [UInt8](repeating: 0, count: 2048)
-            while self.isRunning && self.udpSocket >= 0 {
+            while self.isCurrentGeneration(expectedGen) {
                 var senderAddr = sockaddr_in()
                 var senderLen = socklen_t(MemoryLayout<sockaddr_in>.size)
                 let count = withUnsafeMutablePointer(to: &senderAddr) {
@@ -107,39 +159,56 @@ final class DiscoveryService: NSObject, ObservableObject {
                         recvfrom(fd, &buffer, buffer.count, 0, $0, &senderLen)
                     }
                 }
-                if count <= 0 {
-                    if !self.isRunning { break }
-                    usleep(100_000)
-                    continue
+                if count > 0 {
+                    let data = Data(buffer[0..<count])
+                    self.handleUdpPayload(data)
+                } else {
+                    let err = errno
+                    if err == EAGAIN || err == EWOULDBLOCK || err == EINTR {
+                        continue
+                    }
+                    // Socket revoked by iOS or shut down -> exit cleanly
+                    break
                 }
-                let data = Data(buffer[0..<count])
-                self.handleUdpPayload(data)
             }
+
+            self.stateLock.lock()
+            if self.udpSocket == fd {
+                self.udpSocket = -1
+            }
+            self.stateLock.unlock()
+            Darwin.close(fd)
         }
     }
 
-    private func startProbeTimer() {
-        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
+    private func startProbeTimer(expectedGen: UInt64) {
+        probeTimer?.cancel()
+        let timer = DispatchSource.makeTimerSource(queue: udpSendQueue)
         timer.schedule(deadline: .now() + 2.0, repeating: 2.5)
         timer.setEventHandler { [weak self] in
-            self?.sendUdpProbe()
+            guard let self, self.isCurrentGeneration(expectedGen) else { return }
+            self.sendUdpProbeInternal()
         }
         timer.resume()
         probeTimer = timer
     }
 
     func sendUdpProbeBurst() {
-        sendUdpProbe()
-        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.25) { [weak self] in
-            self?.sendUdpProbe()
+        udpSendQueue.async { [weak self] in
+            self?.sendUdpProbeInternal()
         }
-        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.7) { [weak self] in
-            self?.sendUdpProbe()
+        udpSendQueue.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            self?.sendUdpProbeInternal()
+        }
+        udpSendQueue.asyncAfter(deadline: .now() + 0.7) { [weak self] in
+            self?.sendUdpProbeInternal()
         }
     }
 
-    private func sendUdpProbe() {
-        let fd = udpSocket
+    private func sendUdpProbeInternal() {
+        stateLock.lock()
+        let fd = isRunning ? udpSocket : -1
+        stateLock.unlock()
         guard fd >= 0 else { return }
 
         let message = Array("SNAPBEAM_DISCOVER_V1".utf8)
@@ -203,7 +272,10 @@ extension DiscoveryService: NetServiceBrowserDelegate, NetServiceDelegate {
     }
 
     func netServiceDidResolveAddress(_ sender: NetService) {
-        defer { resolvingServices.removeAll { $0 == sender } }
+        defer {
+            sender.delegate = nil
+            resolvingServices.removeAll { $0 === sender }
+        }
 
         guard let addresses = sender.addresses else { return }
         var ipv4String: String?
@@ -247,6 +319,7 @@ extension DiscoveryService: NetServiceBrowserDelegate, NetServiceDelegate {
     }
 
     func netService(_ sender: NetService, didNotResolve errorDict: [String: NSNumber]) {
-        resolvingServices.removeAll { $0 == sender }
+        sender.delegate = nil
+        resolvingServices.removeAll { $0 === sender }
     }
 }

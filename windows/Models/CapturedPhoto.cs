@@ -12,6 +12,13 @@ public sealed class CapturedPhoto : INotifyPropertyChanged
     private int _height;
     private long _fileSizeBytes;
     private DateTime _modifiedAt;
+    private bool _isSelected;
+
+    public bool IsSelected
+    {
+        get => _isSelected;
+        set { _isSelected = value; OnPropertyChanged(); }
+    }
 
     public string Id { get; init; } = Guid.NewGuid().ToString("N")[..12];
     public string FilePath { get; init; } = string.Empty;

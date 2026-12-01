@@ -8,6 +8,9 @@
         WindowStyle="None"
         AllowsTransparency="True"
         Background="Transparent"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True"
+        TextOptions.TextFormattingMode="Display"
         FontFamily="Segoe UI Variable, Segoe UI, Microsoft YaHei UI">
 
     <Border Background="#202020"
