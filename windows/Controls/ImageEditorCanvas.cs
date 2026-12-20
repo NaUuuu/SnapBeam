@@ -86,6 +86,11 @@ public sealed class ImageEditorCanvas : Grid
     private CropAspectPreset _cropAspect = CropAspectPreset.Free;
     private readonly List<UIElement> _cropVisuals = [];
 
+    // Non-intrusive QR/Barcode hover highlight visuals (always IsHitTestVisible=False)
+    private Rect? _highlightNormBounds;
+    private string? _highlightBadgeText;
+    private readonly List<UIElement> _highlightVisuals = [];
+
     // Text input state
     private System.Windows.Controls.TextBox? _activeTextBox;
     private System.Windows.Point _textImagePoint;
@@ -110,6 +115,7 @@ public sealed class ImageEditorCanvas : Grid
             if (_activeTool == value) return;
             CommitActiveTextBox();
             ClearCropOverlay();
+            ClearCodeHighlight();
             _activeTool = value;
 
             if (_activeTool == EditorTool.Crop && _currentBitmap is not null)
@@ -187,6 +193,7 @@ public sealed class ImageEditorCanvas : Grid
     {
         CommitActiveTextBox();
         ClearCropOverlay();
+        ClearCodeHighlight();
         _undoStack.Clear();
         _redoStack.Clear();
 
@@ -243,6 +250,80 @@ public sealed class ImageEditorCanvas : Grid
 
         if (_activeTool == EditorTool.Crop && !_cropRect.IsEmpty)
             RedrawCropVisual();
+
+        if (_highlightNormBounds.HasValue)
+            RedrawCodeHighlight();
+    }
+
+    public void HighlightNormalizedRegion(Rect? normalizedBounds, string? badgeText = null)
+    {
+        _highlightNormBounds = normalizedBounds;
+        _highlightBadgeText = badgeText;
+        RedrawCodeHighlight();
+    }
+
+    public void ClearCodeHighlight()
+    {
+        _highlightNormBounds = null;
+        _highlightBadgeText = null;
+        foreach (var el in _highlightVisuals)
+            _overlayCanvas.Children.Remove(el);
+        _highlightVisuals.Clear();
+    }
+
+    private void RedrawCodeHighlight()
+    {
+        foreach (var el in _highlightVisuals)
+            _overlayCanvas.Children.Remove(el);
+        _highlightVisuals.Clear();
+
+        if (!_highlightNormBounds.HasValue || _overlayCanvas.Width <= 0 || _overlayCanvas.Height <= 0)
+            return;
+
+        var norm = _highlightNormBounds.Value;
+        double x = norm.X * _overlayCanvas.Width;
+        double y = norm.Y * _overlayCanvas.Height;
+        double w = Math.Max(18, norm.Width * _overlayCanvas.Width);
+        double h = Math.Max(18, norm.Height * _overlayCanvas.Height);
+
+        var accent = System.Windows.Media.Color.FromRgb(96, 205, 255);
+        var box = new System.Windows.Shapes.Rectangle
+        {
+            Width = w,
+            Height = h,
+            RadiusX = 6,
+            RadiusY = 6,
+            Stroke = new SolidColorBrush(accent),
+            StrokeThickness = 2.2,
+            Fill = new SolidColorBrush(System.Windows.Media.Color.FromArgb(42, 96, 205, 255)),
+            IsHitTestVisible = false
+        };
+        Canvas.SetLeft(box, x);
+        Canvas.SetTop(box, y);
+        _highlightVisuals.Add(box);
+        _overlayCanvas.Children.Add(box);
+
+        if (!string.IsNullOrWhiteSpace(_highlightBadgeText))
+        {
+            var badge = new Border
+            {
+                Background = new SolidColorBrush(accent),
+                CornerRadius = new CornerRadius(4),
+                Padding = new Thickness(5, 1, 5, 1),
+                IsHitTestVisible = false,
+                Child = new TextBlock
+                {
+                    Text = _highlightBadgeText,
+                    Foreground = System.Windows.Media.Brushes.Black,
+                    FontSize = 10.5,
+                    FontWeight = FontWeights.Bold
+                }
+            };
+            Canvas.SetLeft(badge, Math.Clamp(x, 2, Math.Max(2, _overlayCanvas.Width - 36)));
+            Canvas.SetTop(badge, y > 22 ? y - 20 : y + 4);
+            _highlightVisuals.Add(badge);
+            _overlayCanvas.Children.Add(badge);
+        }
     }
 
     private void UpdateCursor()

@@ -76,7 +76,7 @@ public sealed class LanServerService : IAsyncDisposable
                 {
                     ok = true,
                     app = "SnapBeam",
-                    version = "1.0.2",
+                    version = "1.0.3",
                     id = s.InstanceId,
                     name = s.DeviceName,
                     port = s.Port

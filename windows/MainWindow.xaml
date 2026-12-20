@@ -17,6 +17,10 @@
         KeyDown="Window_KeyDown"
         Closing="Window_Closing">
 
+    <Window.Resources>
+        <BooleanToVisibilityConverter x:Key="BoolToVis" />
+    </Window.Resources>
+
     <WindowChrome.WindowChrome>
         <WindowChrome CaptionHeight="0"
                       ResizeBorderThickness="6"
@@ -379,10 +383,209 @@
                     </StackPanel>
                 </Border>
 
-                <!-- Subtle Win11 Floating Toast -->
+                <!-- Non-Intrusive Bottom-Left QR/Barcode Quick Pill (Auto-hides during Crop/Markup) -->
+                <Border x:Name="BarcodeQuickBar"
+                        HorizontalAlignment="Left" VerticalAlignment="Bottom"
+                        Margin="14,0,14,14" Visibility="Collapsed"
+                        MaxWidth="480"
+                        Background="#EC262626" BorderBrush="#454545" BorderThickness="1"
+                        CornerRadius="8" Padding="10,6"
+                        MouseEnter="BarcodeQuickBar_MouseEnter"
+                        MouseLeave="BarcodeQuickBar_MouseLeave">
+                    <Border.Effect>
+                        <DropShadowEffect BlurRadius="16" ShadowDepth="3" Opacity="0.48" Color="Black" />
+                    </Border.Effect>
+
+                    <Grid>
+                        <!-- Single Code Compact View -->
+                        <StackPanel x:Name="SingleCodePanel" Orientation="Horizontal" VerticalAlignment="Center" Visibility="Collapsed">
+                            <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xED14;"
+                                       FontSize="14" Foreground="#60CDFF" VerticalAlignment="Center" Margin="0,0,7,0" />
+
+                            <Border Background="#353535" CornerRadius="4" Padding="5,1" Margin="0,0,7,0" VerticalAlignment="Center">
+                                <TextBlock x:Name="SingleCodeFormatText" Text="二维码" FontSize="10.5" Foreground="#D4D4D4" />
+                            </Border>
+
+                            <TextBlock x:Name="SingleCodePreviewText"
+                                       FontSize="12" Foreground="#FFFFFF"
+                                       MaxWidth="195" TextTrimming="CharacterEllipsis"
+                                       VerticalAlignment="Center" Margin="0,0,10,0"
+                                       Cursor="Hand"
+                                       MouseLeftButtonUp="SingleCodePreview_Click"
+                                       ToolTip="点击直接复制识别内容" />
+
+                            <Button Style="{StaticResource SurfaceButtonStyle}" Padding="8,4" Margin="0,0,5,0"
+                                    ToolTip="复制识别内容" Click="SingleCodeCopy_Click">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE8C8;" FontSize="12" VerticalAlignment="Center" Margin="0,0,4,0" />
+                                    <TextBlock Text="复制" FontSize="11.5" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+
+                            <Button x:Name="SingleCodeOpenBtn" Style="{StaticResource PrimaryButtonStyle}" Padding="9,4" Margin="0,0,5,0"
+                                    Visibility="Collapsed"
+                                    ToolTip="在默认浏览器中打开链接" Click="SingleCodeOpenUrl_Click">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE8A7;" FontSize="11.5" VerticalAlignment="Center" Margin="0,0,4,0" />
+                                    <TextBlock Text="打开链接" FontSize="11.5" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+
+                            <Button Style="{StaticResource CommandIconButtonStyle}" Width="24" Height="24" MinWidth="24" Padding="0"
+                                    ToolTip="展开详情" Click="ToggleBarcodeDrawer_Click" Margin="0,0,2,0">
+                                <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE70E;" FontSize="10" Foreground="{StaticResource TextMutedBrush}" />
+                            </Button>
+
+                            <Button Style="{StaticResource CommandIconButtonStyle}" Width="24" Height="24" MinWidth="24" Padding="0"
+                                    ToolTip="收起（可在底栏重新打开）" Click="DismissBarcodeQuickBar_Click">
+                                <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE711;" FontSize="9.5" Foreground="{StaticResource TextMutedBrush}" />
+                            </Button>
+                        </StackPanel>
+
+                        <!-- Multi Code Summary View -->
+                        <StackPanel x:Name="MultiCodePanel" Orientation="Horizontal" VerticalAlignment="Center" Visibility="Collapsed">
+                            <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xED14;"
+                                       FontSize="14" Foreground="#60CDFF" VerticalAlignment="Center" Margin="0,0,7,0" />
+
+                            <TextBlock x:Name="MultiCodeSummaryText" Text="识别到 2 个码"
+                                       FontSize="12.5" FontWeight="SemiBold" Foreground="#FFFFFF"
+                                       VerticalAlignment="Center" Margin="0,0,10,0" />
+
+                            <Button Style="{StaticResource PrimaryButtonStyle}" Padding="10,4" Margin="0,0,6,0"
+                                    Click="ToggleBarcodeDrawer_Click">
+                                <TextBlock Text="查看与选择" FontSize="11.5" />
+                            </Button>
+
+                            <Button Style="{StaticResource SurfaceButtonStyle}" Padding="8,4" Margin="0,0,4,0"
+                                    ToolTip="将全部识别内容按行复制到剪贴板" Click="CopyAllCodes_Click">
+                                <TextBlock Text="复制全部" FontSize="11.5" />
+                            </Button>
+
+                            <Button Style="{StaticResource CommandIconButtonStyle}" Width="24" Height="24" MinWidth="24" Padding="0"
+                                    ToolTip="收起（可在底栏重新打开）" Click="DismissBarcodeQuickBar_Click">
+                                <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE711;" FontSize="9.5" Foreground="{StaticResource TextMutedBrush}" />
+                            </Button>
+                        </StackPanel>
+                    </Grid>
+                </Border>
+
+                <!-- Right-Side Floating Win11 Fluent Drawer for Multi-Code Inspection & Selection -->
+                <Border x:Name="BarcodeDrawer"
+                        HorizontalAlignment="Right" VerticalAlignment="Stretch"
+                        Width="292" Margin="0,12,12,12" Visibility="Collapsed"
+                        Background="#F2242424" BorderBrush="#424242" BorderThickness="1"
+                        CornerRadius="10">
+                    <Border.Effect>
+                        <DropShadowEffect BlurRadius="22" ShadowDepth="4" Opacity="0.55" Color="Black" />
+                    </Border.Effect>
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="44" />
+                            <RowDefinition Height="*" />
+                        </Grid.RowDefinitions>
+
+                        <!-- Drawer Header -->
+                        <Border Grid.Row="0" BorderBrush="#353535" BorderThickness="0,0,0,1" Padding="13,0,8,0">
+                            <Grid>
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xED14;"
+                                               FontSize="14" Foreground="#60CDFF" VerticalAlignment="Center" Margin="0,0,7,0" />
+                                    <TextBlock x:Name="DrawerTitleText" Text="识别结果" FontSize="13" FontWeight="SemiBold"
+                                               Foreground="#FFFFFF" VerticalAlignment="Center" />
+                                </StackPanel>
+
+                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                    <Button x:Name="DrawerCopyAllBtn" Content="复制全部" Style="{StaticResource CommandIconButtonStyle}"
+                                            Height="26" Padding="7,0" FontSize="11.5" Foreground="#60CDFF"
+                                            Click="CopyAllCodes_Click" Margin="0,0,2,0" />
+                                    <Button Style="{StaticResource CommandIconButtonStyle}" Width="26" Height="26" MinWidth="26" Padding="0"
+                                            ToolTip="关闭面板 (Esc)" Click="CloseBarcodeDrawer_Click">
+                                        <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE711;" FontSize="10" Foreground="{StaticResource TextSecondaryBrush}" />
+                                    </Button>
+                                </StackPanel>
+                            </Grid>
+                        </Border>
+
+                        <!-- Drawer Result Cards -->
+                        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="10,10,10,6">
+                            <ItemsControl x:Name="BarcodeResultsList">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Border Margin="0,0,0,9" CornerRadius="7" Padding="10,9"
+                                                Background="#2D2D2D" BorderThickness="1"
+                                                MouseEnter="BarcodeCard_MouseEnter"
+                                                MouseLeave="BarcodeCard_MouseLeave">
+                                            <Border.Style>
+                                                <Style TargetType="Border">
+                                                    <Setter Property="BorderBrush" Value="#3E3E3E" />
+                                                    <Style.Triggers>
+                                                        <Trigger Property="IsMouseOver" Value="True">
+                                                            <Setter Property="BorderBrush" Value="#60CDFF" />
+                                                            <Setter Property="Background" Value="#323232" />
+                                                        </Trigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </Border.Style>
+
+                                            <StackPanel>
+                                                <!-- Card Header: Index + Format + Link Indicator -->
+                                                <Grid Margin="0,0,0,6">
+                                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                        <Border Background="#60CDFF" CornerRadius="4" Padding="5,1" Margin="0,0,6,0">
+                                                            <TextBlock Text="{Binding IndexBadge}" FontSize="10" FontWeight="Bold" Foreground="#000000" />
+                                                        </Border>
+                                                        <Border Background="#3B3B3B" CornerRadius="4" Padding="5,1">
+                                                            <TextBlock Text="{Binding FormatLabel}" FontSize="10.5" Foreground="#D4D4D4" />
+                                                        </Border>
+                                                    </StackPanel>
+
+                                                    <TextBlock Text="网页链接" FontSize="10.5" Foreground="#60CDFF"
+                                                               HorizontalAlignment="Right" VerticalAlignment="Center"
+                                                               Visibility="{Binding HasUrl, Converter={StaticResource BoolToVis}}" />
+                                                </Grid>
+
+                                                <!-- Decoded Content (click to copy directly) -->
+                                                <TextBlock Text="{Binding RawText}"
+                                                           FontSize="12" Foreground="#F3F3F3"
+                                                           TextWrapping="Wrap" MaxHeight="72"
+                                                           TextTrimming="CharacterEllipsis"
+                                                           LineHeight="17" Margin="0,0,0,8"
+                                                           Cursor="Hand"
+                                                           MouseLeftButtonUp="BarcodeCardText_Click"
+                                                           ToolTip="{Binding RawText}" />
+
+                                                <!-- Action Buttons -->
+                                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                                    <Button Style="{StaticResource SurfaceButtonStyle}" Padding="9,4"
+                                                            Click="BarcodeCardCopy_Click">
+                                                        <StackPanel Orientation="Horizontal">
+                                                            <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE8C8;" FontSize="11.5" VerticalAlignment="Center" Margin="0,0,4,0" />
+                                                            <TextBlock Text="复制" FontSize="11.5" VerticalAlignment="Center" />
+                                                        </StackPanel>
+                                                    </Button>
+
+                                                    <Button Style="{StaticResource PrimaryButtonStyle}" Padding="9,4" Margin="6,0,0,0"
+                                                            Visibility="{Binding HasUrl, Converter={StaticResource BoolToVis}}"
+                                                            Click="BarcodeCardOpenUrl_Click">
+                                                        <StackPanel Orientation="Horizontal">
+                                                            <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE8A7;" FontSize="11.5" VerticalAlignment="Center" Margin="0,0,4,0" />
+                                                            <TextBlock Text="打开链接" FontSize="11.5" VerticalAlignment="Center" />
+                                                        </StackPanel>
+                                                    </Button>
+                                                </StackPanel>
+                                            </StackPanel>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </ScrollViewer>
+                    </Grid>
+                </Border>
+
+                <!-- Subtle Win11 Floating Toast (top-center so it never collides with bottom-left pill) -->
                 <Border x:Name="ToastBorder"
-                        HorizontalAlignment="Center" VerticalAlignment="Bottom"
-                        Margin="0,0,0,14" Visibility="Collapsed" IsHitTestVisible="False"
+                        HorizontalAlignment="Center" VerticalAlignment="Top"
+                        Margin="0,14,0,0" Visibility="Collapsed" IsHitTestVisible="False"
                         Background="#F02B2B2B" BorderBrush="#484848" BorderThickness="1"
                         CornerRadius="7" Padding="14,7">
                     <Border.Effect>
@@ -466,6 +669,17 @@
                     </StackPanel>
 
                     <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                        <!-- Persistent QR/Barcode Status Bar Trigger (visible only when codes are found) -->
+                        <Button x:Name="BarcodeStatusBtn" Style="{StaticResource CommandIconButtonStyle}"
+                                Height="26" MinWidth="28" Padding="6,0" Margin="0,0,6,0"
+                                Visibility="Collapsed"
+                                ToolTip="查看识别到的二维码 / 条形码" Click="ToggleBarcodeDrawer_Click">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xED14;" FontSize="12.5" Foreground="#60CDFF" VerticalAlignment="Center" />
+                                <TextBlock x:Name="BarcodeStatusCountText" Text="1" FontSize="11.5" FontWeight="SemiBold" Foreground="#60CDFF" VerticalAlignment="Center" Margin="4,0,0,0" />
+                            </StackPanel>
+                        </Button>
+
                         <Button x:Name="FilmstripToggleBtn" Style="{StaticResource CommandIconButtonStyle}"
                                 Height="26" MinWidth="26" Padding="5,0" Margin="0,0,6,0"
                                 ToolTip="显示/隐藏底部胶片栏" Click="ToggleFilmstrip_Click">

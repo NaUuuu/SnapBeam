@@ -34,6 +34,12 @@ public partial class MainWindow : Window
     private System.Windows.Point _thumbDragStart;
     private CapturedPhoto? _thumbDragCandidate;
 
+    // QR / Barcode auto-recognition state
+    private CancellationTokenSource? _barcodeScanCts;
+    private List<DetectedCode> _detectedCodes = [];
+    private bool _barcodeQuickBarDismissed;
+    private bool _isBarcodeDrawerOpen;
+
     public MainWindow(SettingsService settingsService, PhotoStorageService storageService, LanServerService serverService)
     {
         InitializeComponent();
@@ -58,7 +64,10 @@ public partial class MainWindow : Window
         EditorCanvas.CropModeChanged += inCrop =>
         {
             CropSubBar.Visibility = inCrop ? Visibility.Visible : Visibility.Collapsed;
+            if (inCrop)
+                _isBarcodeDrawerOpen = false;
             UpdateHeaderModeHighlights();
+            RefreshBarcodeUiVisibility();
         };
         EditorCanvas.ZoomChanged += zoom =>
         {
@@ -205,6 +214,7 @@ public partial class MainWindow : Window
 
         if (photo is null)
         {
+            ClearBarcodeResults();
             EditorCanvas.LoadBitmap(null);
             EditorCanvas.Visibility = Visibility.Collapsed;
             TopCommandBar.Visibility = Visibility.Collapsed;
@@ -233,6 +243,8 @@ public partial class MainWindow : Window
             AdaptWindowToPhotoAspect(bmp.PixelWidth, bmp.PixelHeight, centerOnScreen);
         else
             UpdateResponsiveHeader();
+
+        StartBarcodeScan(bmp, resetDismissed: true);
     }
 
     private void AdaptWindowToPhotoAspect(int pixelWidth, int pixelHeight, bool centerOnScreen = false)
@@ -381,6 +393,7 @@ public partial class MainWindow : Window
         {
             await _storageService.OverwritePhotoAsync(_currentPhoto, editedBitmap);
             UpdatePhotoMetaText();
+            StartBarcodeScan(editedBitmap, resetDismissed: false);
         }
         catch { }
     }
@@ -619,10 +632,12 @@ public partial class MainWindow : Window
             EditorCanvas.CancelCrop();
 
         _isMarkupOpen = true;
+        _isBarcodeDrawerOpen = false;
         MarkupSubBar.Visibility = Visibility.Visible;
         EditorCanvas.ActiveTool = _lastMarkupTool;
         UpdateActiveMarkupToolVisuals(_lastMarkupTool);
         UpdateHeaderModeHighlights();
+        RefreshBarcodeUiVisibility();
     }
 
     private void ExitMarkup_Click(object sender, RoutedEventArgs e) => ExitMarkupMode();
@@ -633,6 +648,7 @@ public partial class MainWindow : Window
         MarkupSubBar.Visibility = Visibility.Collapsed;
         EditorCanvas.ActiveTool = EditorTool.DragOut;
         UpdateHeaderModeHighlights();
+        RefreshBarcodeUiVisibility();
     }
 
     private void ToolButton_Click(object sender, RoutedEventArgs e)
@@ -819,6 +835,14 @@ public partial class MainWindow : Window
         {
             if (ConnectionPopup.IsOpen) { ConnectionPopup.IsOpen = false; e.Handled = true; return; }
             if (OverflowPopup.IsOpen) { OverflowPopup.IsOpen = false; e.Handled = true; return; }
+            if (_isBarcodeDrawerOpen)
+            {
+                _isBarcodeDrawerOpen = false;
+                EditorCanvas.ClearCodeHighlight();
+                RefreshBarcodeUiVisibility();
+                e.Handled = true;
+                return;
+            }
 
             if (EditorCanvas.ActiveTool == EditorTool.Crop)
             {
@@ -846,6 +870,244 @@ public partial class MainWindow : Window
             e.Cancel = true;
             Hide();
         }
+    }
+
+    // --- QR / Barcode Auto-Recognition & Selective Actions ---
+
+    private void ClearBarcodeResults()
+    {
+        try { _barcodeScanCts?.Cancel(); _barcodeScanCts?.Dispose(); } catch { }
+        _barcodeScanCts = null;
+        _detectedCodes = [];
+        _barcodeQuickBarDismissed = false;
+        _isBarcodeDrawerOpen = false;
+        BarcodeResultsList.ItemsSource = null;
+        EditorCanvas.ClearCodeHighlight();
+        RefreshBarcodeUiVisibility();
+    }
+
+    private async void StartBarcodeScan(BitmapSource bitmap, bool resetDismissed)
+    {
+        try { _barcodeScanCts?.Cancel(); _barcodeScanCts?.Dispose(); } catch { }
+        var cts = new CancellationTokenSource();
+        _barcodeScanCts = cts;
+
+        if (resetDismissed)
+        {
+            _barcodeQuickBarDismissed = false;
+            _isBarcodeDrawerOpen = false;
+        }
+
+        _detectedCodes = [];
+        BarcodeResultsList.ItemsSource = null;
+        EditorCanvas.ClearCodeHighlight();
+        RefreshBarcodeUiVisibility();
+
+        try
+        {
+            var results = await BarcodeScanService.ScanAsync(bitmap, cts.Token);
+            if (cts.IsCancellationRequested) return;
+
+            _detectedCodes = results;
+            BarcodeResultsList.ItemsSource = _detectedCodes;
+            UpdateBarcodeContentDisplay();
+            RefreshBarcodeUiVisibility();
+        }
+        catch (OperationCanceledException)
+        {
+            // Superseded by newer photo/edit
+        }
+        catch
+        {
+            // Ignore malformed image decode errors
+        }
+    }
+
+    private void UpdateBarcodeContentDisplay()
+    {
+        int count = _detectedCodes.Count;
+        if (count == 0) return;
+
+        BarcodeStatusCountText.Text = count.ToString();
+        DrawerTitleText.Text = $"识别结果 ({count})";
+        DrawerCopyAllBtn.Visibility = count > 1 ? Visibility.Visible : Visibility.Collapsed;
+
+        if (count == 1)
+        {
+            var item = _detectedCodes[0];
+            SingleCodeFormatText.Text = item.FormatLabel;
+            SingleCodePreviewText.Text = item.SingleLinePreview;
+            SingleCodePreviewText.ToolTip = $"{item.RawText}\n\n点击直接复制";
+            SingleCodeOpenBtn.Visibility = item.HasUrl ? Visibility.Visible : Visibility.Collapsed;
+            SingleCodePanel.Visibility = Visibility.Visible;
+            MultiCodePanel.Visibility = Visibility.Collapsed;
+        }
+        else
+        {
+            MultiCodeSummaryText.Text = $"识别到 {count} 个码";
+            SingleCodePanel.Visibility = Visibility.Collapsed;
+            MultiCodePanel.Visibility = Visibility.Visible;
+        }
+    }
+
+    private void RefreshBarcodeUiVisibility()
+    {
+        bool hasCodes = _detectedCodes.Count > 0 && _currentPhoto is not null;
+        bool isEditing = _isMarkupOpen || EditorCanvas.ActiveTool != EditorTool.DragOut;
+
+        BarcodeStatusBtn.Visibility = hasCodes ? Visibility.Visible : Visibility.Collapsed;
+
+        if (!hasCodes || isEditing)
+        {
+            BarcodeQuickBar.Visibility = Visibility.Collapsed;
+            BarcodeDrawer.Visibility = Visibility.Collapsed;
+            EditorCanvas.ClearCodeHighlight();
+            return;
+        }
+
+        BarcodeDrawer.Visibility = _isBarcodeDrawerOpen ? Visibility.Visible : Visibility.Collapsed;
+        BarcodeQuickBar.Visibility = (!_isBarcodeDrawerOpen && !_barcodeQuickBarDismissed)
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+    }
+
+    private void CopyDetectedText(string text)
+    {
+        if (string.IsNullOrEmpty(text)) return;
+        try
+        {
+            System.Windows.Clipboard.SetText(text);
+            ShowToast("✓ 已复制识别内容");
+        }
+        catch
+        {
+            ShowToast("复制失败，请重试");
+        }
+    }
+
+    private void OpenDetectedUrl(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return;
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
+            (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+        {
+            ShowToast("链接格式不受支持");
+            return;
+        }
+
+        try
+        {
+            Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
+            ShowToast("✓ 已在浏览器中打开链接");
+        }
+        catch
+        {
+            ShowToast("无法启动浏览器打开链接");
+        }
+    }
+
+    private void BarcodeQuickBar_MouseEnter(object sender, System.Windows.Input.MouseEventArgs e)
+    {
+        if (_detectedCodes.Count == 1)
+            EditorCanvas.HighlightNormalizedRegion(_detectedCodes[0].NormalizedBounds, _detectedCodes[0].FormatLabel);
+    }
+
+    private void BarcodeQuickBar_MouseLeave(object sender, System.Windows.Input.MouseEventArgs e)
+    {
+        if (!_isBarcodeDrawerOpen)
+            EditorCanvas.ClearCodeHighlight();
+    }
+
+    private void SingleCodePreview_Click(object sender, MouseButtonEventArgs e)
+    {
+        if (_detectedCodes.Count == 1)
+            CopyDetectedText(_detectedCodes[0].RawText);
+    }
+
+    private void SingleCodeCopy_Click(object sender, RoutedEventArgs e)
+    {
+        if (_detectedCodes.Count == 1)
+            CopyDetectedText(_detectedCodes[0].RawText);
+    }
+
+    private void SingleCodeOpenUrl_Click(object sender, RoutedEventArgs e)
+    {
+        if (_detectedCodes.Count == 1)
+            OpenDetectedUrl(_detectedCodes[0].UrlToOpen);
+    }
+
+    private void CopyAllCodes_Click(object sender, RoutedEventArgs e)
+    {
+        if (_detectedCodes.Count == 0) return;
+        var all = string.Join(Environment.NewLine, _detectedCodes.Select(c => c.RawText));
+        try
+        {
+            System.Windows.Clipboard.SetText(all);
+            ShowToast($"✓ 已复制全部 {_detectedCodes.Count} 条识别内容");
+        }
+        catch
+        {
+            ShowToast("复制失败，请重试");
+        }
+    }
+
+    private void ToggleBarcodeDrawer_Click(object sender, RoutedEventArgs e)
+    {
+        if (_detectedCodes.Count == 0) return;
+
+        // If user clicks bottom bar icon while editing, exit edit mode cleanly first
+        if (EditorCanvas.ActiveTool == EditorTool.Crop)
+            EditorCanvas.CancelCrop();
+        if (_isMarkupOpen)
+            ExitMarkupMode();
+
+        _isBarcodeDrawerOpen = !_isBarcodeDrawerOpen;
+        if (!_isBarcodeDrawerOpen)
+            EditorCanvas.ClearCodeHighlight();
+        RefreshBarcodeUiVisibility();
+    }
+
+    private void CloseBarcodeDrawer_Click(object sender, RoutedEventArgs e)
+    {
+        _isBarcodeDrawerOpen = false;
+        EditorCanvas.ClearCodeHighlight();
+        RefreshBarcodeUiVisibility();
+    }
+
+    private void DismissBarcodeQuickBar_Click(object sender, RoutedEventArgs e)
+    {
+        _barcodeQuickBarDismissed = true;
+        EditorCanvas.ClearCodeHighlight();
+        RefreshBarcodeUiVisibility();
+    }
+
+    private void BarcodeCard_MouseEnter(object sender, System.Windows.Input.MouseEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.DataContext is DetectedCode code)
+            EditorCanvas.HighlightNormalizedRegion(code.NormalizedBounds, code.IndexBadge);
+    }
+
+    private void BarcodeCard_MouseLeave(object sender, System.Windows.Input.MouseEventArgs e)
+    {
+        EditorCanvas.ClearCodeHighlight();
+    }
+
+    private void BarcodeCardText_Click(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.DataContext is DetectedCode code)
+            CopyDetectedText(code.RawText);
+    }
+
+    private void BarcodeCardCopy_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.DataContext is DetectedCode code)
+            CopyDetectedText(code.RawText);
+    }
+
+    private void BarcodeCardOpenUrl_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.DataContext is DetectedCode code)
+            OpenDetectedUrl(code.UrlToOpen);
     }
 
     [DllImport("user32.dll")]
