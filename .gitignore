@@ -1,9 +1,11 @@
 # Runtime data & local builds
-Captures/
-settings.json
-SnapBeam.exe
-SnapBeam.pdb
-SnapBeam.ipa
+/Captures/
+/models/
+/settings.json
+/snapbeam.log
+/SnapBeam.exe
+/SnapBeam.pdb
+/SnapBeam.ipa
 *.user
 *.suo
 

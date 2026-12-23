@@ -286,7 +286,12 @@ public sealed class ImageEditorCanvas : Grid
         double w = Math.Max(18, norm.Width * _overlayCanvas.Width);
         double h = Math.Max(18, norm.Height * _overlayCanvas.Height);
 
-        var accent = System.Windows.Media.Color.FromRgb(96, 205, 255);
+        var accent = SnapBeam.Services.ThemeService.IsCurrentlyDark
+            ? System.Windows.Media.Color.FromRgb(96, 205, 255)
+            : System.Windows.Media.Color.FromRgb(0, 103, 192);
+        var badgeFg = SnapBeam.Services.ThemeService.IsCurrentlyDark
+            ? System.Windows.Media.Brushes.Black
+            : System.Windows.Media.Brushes.White;
         var box = new System.Windows.Shapes.Rectangle
         {
             Width = w,
@@ -295,7 +300,7 @@ public sealed class ImageEditorCanvas : Grid
             RadiusY = 6,
             Stroke = new SolidColorBrush(accent),
             StrokeThickness = 2.2,
-            Fill = new SolidColorBrush(System.Windows.Media.Color.FromArgb(42, 96, 205, 255)),
+            Fill = new SolidColorBrush(System.Windows.Media.Color.FromArgb(42, accent.R, accent.G, accent.B)),
             IsHitTestVisible = false
         };
         Canvas.SetLeft(box, x);
@@ -314,7 +319,7 @@ public sealed class ImageEditorCanvas : Grid
                 Child = new TextBlock
                 {
                     Text = _highlightBadgeText,
-                    Foreground = System.Windows.Media.Brushes.Black,
+                    Foreground = badgeFg,
                     FontSize = 10.5,
                     FontWeight = FontWeights.Bold
                 }

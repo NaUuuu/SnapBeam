@@ -168,7 +168,7 @@ public sealed class DiscoveryService : IDisposable
         var payload = new
         {
             app = "SnapBeam",
-            version = "1.0.3",
+            version = "1.0.4",
             id = s.InstanceId,
             name = s.DeviceName,
             ip = localIp,

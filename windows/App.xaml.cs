@@ -3,6 +3,7 @@ using System.Drawing;
 using System.IO;
 using System.Windows;
 using System.Windows.Threading;
+using Microsoft.Win32;
 using SnapBeam.Services;
 
 namespace SnapBeam;
@@ -20,6 +21,8 @@ public partial class App : System.Windows.Application
     private PhotoStorageService? _storageService;
     private DiscoveryService? _discoveryService;
     private LanServerService? _serverService;
+    private OcrModelManager? _ocrModelManager;
+    private OcrService? _ocrService;
     private MainWindow? _mainWindow;
     private System.Windows.Forms.NotifyIcon? _trayIcon;
 
@@ -48,13 +51,19 @@ public partial class App : System.Windows.Application
         bool startMinimized = e.Args.Any(a => a.Equals("--minimized", StringComparison.OrdinalIgnoreCase));
 
         _settingsService = new SettingsService();
+        ThemeService.ApplyTheme(_settingsService.Settings.ThemeMode);
+        SystemEvents.UserPreferenceChanged += OnSystemPreferenceChanged;
+
         _storageService = new PhotoStorageService(_settingsService);
         _storageService.LoadExistingPhotos();
+
+        _ocrModelManager = new OcrModelManager();
+        _ocrService = new OcrService(_ocrModelManager);
 
         _serverService = new LanServerService(_settingsService, _storageService);
         _discoveryService = new DiscoveryService(_settingsService);
 
-        _mainWindow = new MainWindow(_settingsService, _storageService, _serverService);
+        _mainWindow = new MainWindow(_settingsService, _storageService, _serverService, _ocrService);
         MainWindow = _mainWindow;
 
         _serverService.PhotoReceived += photo =>
@@ -78,6 +87,16 @@ public partial class App : System.Windows.Application
         if (!startMinimized)
         {
             _mainWindow.Show();
+        }
+    }
+
+    private void OnSystemPreferenceChanged(object sender, UserPreferenceChangedEventArgs e)
+    {
+        if (e.Category != UserPreferenceCategory.General) return;
+        if (_settingsService is null) return;
+        if (string.Equals(_settingsService.Settings.ThemeMode, "System", StringComparison.OrdinalIgnoreCase))
+        {
+            Dispatcher.Invoke(() => ThemeService.ApplyTheme("System"));
         }
     }
 
@@ -161,6 +180,7 @@ public partial class App : System.Windows.Application
     {
         try
         {
+            SystemEvents.UserPreferenceChanged -= OnSystemPreferenceChanged;
             _wakeCts?.Cancel();
             if (_trayIcon is not null)
             {
@@ -169,6 +189,7 @@ public partial class App : System.Windows.Application
                 _trayIcon = null;
             }
             _discoveryService?.Dispose();
+            _ocrService?.Dispose();
             if (_serverService is not null)
                 await _serverService.DisposeAsync();
             _mainWindow?.AllowRealClose();

@@ -20,6 +20,7 @@ public partial class MainWindow : Window
     private readonly SettingsService _settingsService;
     private readonly PhotoStorageService _storageService;
     private readonly LanServerService _serverService;
+    private readonly OcrService _ocrService;
     private readonly DispatcherTimer _toastTimer;
 
     private CapturedPhoto? _currentPhoto;
@@ -40,13 +41,31 @@ public partial class MainWindow : Window
     private bool _barcodeQuickBarDismissed;
     private bool _isBarcodeDrawerOpen;
 
-    public MainWindow(SettingsService settingsService, PhotoStorageService storageService, LanServerService serverService)
+    // High-accuracy OCR state
+    private CancellationTokenSource? _ocrCts;
+    private CancellationTokenSource? _ocrDownloadCts;
+    private OcrRecognitionResult? _currentOcrResult;
+    private string? _ocrResultPhotoId;
+    private OcrLanguageMode _ocrLanguageMode = OcrLanguageMode.Auto;
+    private bool _isOcrDrawerOpen;
+    private bool _isOcrRunning;
+    private bool _ocrShowLinesView;
+
+    public MainWindow(
+        SettingsService settingsService,
+        PhotoStorageService storageService,
+        LanServerService serverService,
+        OcrService ocrService)
     {
         InitializeComponent();
 
         _settingsService = settingsService;
         _storageService = storageService;
         _serverService = serverService;
+        _ocrService = ocrService;
+
+        if (Enum.TryParse<OcrLanguageMode>(_settingsService.Settings.OcrLanguageMode, true, out var savedMode))
+            _ocrLanguageMode = savedMode;
 
         _toastTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(2200) };
         _toastTimer.Tick += (_, _) =>
@@ -65,9 +84,12 @@ public partial class MainWindow : Window
         {
             CropSubBar.Visibility = inCrop ? Visibility.Visible : Visibility.Collapsed;
             if (inCrop)
+            {
                 _isBarcodeDrawerOpen = false;
+                _isOcrDrawerOpen = false;
+            }
             UpdateHeaderModeHighlights();
-            RefreshBarcodeUiVisibility();
+            RefreshOverlayDrawersVisibility();
         };
         EditorCanvas.ZoomChanged += zoom =>
         {
@@ -78,18 +100,23 @@ public partial class MainWindow : Window
         };
 
         _serverService.ClientsChanged += clients => Dispatcher.Invoke(() => UpdateConnectionStatus(clients));
-        _settingsService.SettingsChanged += _ => Dispatcher.Invoke(() =>
+        _settingsService.SettingsChanged += s => Dispatcher.Invoke(() =>
         {
+            if (Enum.TryParse<OcrLanguageMode>(s.OcrLanguageMode, true, out var m))
+                _ocrLanguageMode = m;
             UpdateHistoryCount();
             RefreshEmptyStateNetworkInfo();
             UpdateConnectionStatus(_serverService.GetConnectedClients());
+            UpdateOcrSegmentVisuals();
         });
+        ThemeService.ThemeApplied += _ => Dispatcher.Invoke(RefreshThemeDynamicBrushes);
 
         Topmost = _settingsService.Settings.AlwaysOnTop;
-        UpdatePinVisual();
+        RefreshThemeDynamicBrushes();
         UpdateActiveMarkupToolVisuals(EditorTool.Pen);
         UpdateCropAspectVisuals(CropAspectPreset.Free);
         UpdateStrokeSizeVisuals(5);
+        UpdateOcrSegmentVisuals();
         RefreshEmptyStateNetworkInfo();
         UpdateConnectionStatus(_serverService.GetConnectedClients());
         UpdateHistoryCount();
@@ -100,16 +127,22 @@ public partial class MainWindow : Window
 
     private void Window_SourceInitialized(object? sender, EventArgs e)
     {
-        var hwnd = new WindowInteropHelper(this).Handle;
-        if (hwnd == IntPtr.Zero) return;
-        try
-        {
-            int darkMode = 1;
-            DwmSetWindowAttribute(hwnd, 20, ref darkMode, sizeof(int));
-            int cornerPref = 2; // DWMWCP_ROUND
-            DwmSetWindowAttribute(hwnd, 33, ref cornerPref, sizeof(int));
-        }
-        catch { }
+        ThemeService.ApplyDwmFrame(this, ThemeService.IsCurrentlyDark);
+    }
+
+    private void RefreshThemeDynamicBrushes()
+    {
+        bool isDark = ThemeService.IsCurrentlyDark;
+        ThemeToggleIcon.Text = isDark ? "\uE706" : "\uE708";
+        ThemeToggleButton.ToolTip = isDark ? "切换为浅色主题" : "切换为深色主题";
+        MenuThemeIcon.Text = isDark ? "\uE706" : "\uE708";
+        MenuThemeLabel.Text = isDark ? "切换浅色主题" : "切换深色主题";
+
+        UpdatePinVisual();
+        UpdateHeaderModeHighlights();
+        UpdateActiveMarkupToolVisuals(_lastMarkupTool);
+        UpdateStrokeSizeVisuals(EditorCanvas.StrokeThickness);
+        UpdateOcrSegmentVisuals();
     }
 
     private void Window_SizeChanged(object sender, SizeChangedEventArgs e)
@@ -125,13 +158,14 @@ public partial class MainWindow : Window
     {
         double w = ActualWidth > 0 ? ActualWidth : Width;
 
-        bool showLabels = w >= 840;
-        bool showPinInline = w >= 780;
-        bool showSecondaryTier2 = w >= 700; // Flip, SaveAs, Delete
-        bool showSecondaryTier1 = w >= 590; // Rotate, Undo, Redo
+        bool showLabels = w >= 940;
+        bool showRightUtilsInline = w >= 830; // Pin + Theme toggle
+        bool showSecondaryTier2 = w >= 750;   // Flip, OpenViewer, SaveAs, Delete
+        bool showSecondaryTier1 = w >= 630;   // Rotate, Undo, Redo
 
         CropLabel.Visibility = showLabels ? Visibility.Visible : Visibility.Collapsed;
         MarkupLabel.Visibility = showLabels ? Visibility.Visible : Visibility.Collapsed;
+        OcrLabel.Visibility = showLabels ? Visibility.Visible : Visibility.Collapsed;
         DragLabel.Visibility = showLabels ? Visibility.Visible : Visibility.Collapsed;
         CopyLabel.Visibility = showLabels ? Visibility.Visible : Visibility.Collapsed;
 
@@ -141,21 +175,25 @@ public partial class MainWindow : Window
         RedoBtn.Visibility = showSecondaryTier1 ? Visibility.Visible : Visibility.Collapsed;
 
         FlipCmdBtn.Visibility = showSecondaryTier2 ? Visibility.Visible : Visibility.Collapsed;
+        OpenViewerCmdBtn.Visibility = showSecondaryTier2 ? Visibility.Visible : Visibility.Collapsed;
         SaveAsCmdBtn.Visibility = showSecondaryTier2 ? Visibility.Visible : Visibility.Collapsed;
         DeleteCmdBtn.Visibility = showSecondaryTier2 ? Visibility.Visible : Visibility.Collapsed;
 
-        PinButton.Visibility = showPinInline ? Visibility.Visible : Visibility.Collapsed;
+        PinButton.Visibility = showRightUtilsInline ? Visibility.Visible : Visibility.Collapsed;
+        ThemeToggleButton.Visibility = showRightUtilsInline ? Visibility.Visible : Visibility.Collapsed;
 
         // Populate overflow menu visibility (show only items hidden from the inline bar)
         MenuRotateBtn.Visibility = showSecondaryTier1 ? Visibility.Collapsed : Visibility.Visible;
         MenuUndoBtn.Visibility = showSecondaryTier1 ? Visibility.Collapsed : Visibility.Visible;
         MenuRedoBtn.Visibility = showSecondaryTier1 ? Visibility.Collapsed : Visibility.Visible;
         MenuFlipBtn.Visibility = showSecondaryTier2 ? Visibility.Collapsed : Visibility.Visible;
+        MenuOpenViewerBtn.Visibility = showSecondaryTier2 ? Visibility.Collapsed : Visibility.Visible;
         MenuSaveAsBtn.Visibility = showSecondaryTier2 ? Visibility.Collapsed : Visibility.Visible;
         MenuDeleteBtn.Visibility = showSecondaryTier2 ? Visibility.Collapsed : Visibility.Visible;
-        MenuPinBtn.Visibility = showPinInline ? Visibility.Collapsed : Visibility.Visible;
+        MenuThemeBtn.Visibility = showRightUtilsInline ? Visibility.Collapsed : Visibility.Visible;
+        MenuPinBtn.Visibility = showRightUtilsInline ? Visibility.Collapsed : Visibility.Visible;
 
-        bool hasOverflow = !showPinInline || !showSecondaryTier2 || !showSecondaryTier1;
+        bool hasOverflow = !showRightUtilsInline || !showSecondaryTier2 || !showSecondaryTier1;
         MoreOverflowBtn.Visibility = hasOverflow ? Visibility.Visible : Visibility.Collapsed;
         if (!hasOverflow && OverflowPopup.IsOpen)
             OverflowPopup.IsOpen = false;
@@ -172,6 +210,11 @@ public partial class MainWindow : Window
         if (_settingsService.Settings.AutoCopyOnReceive)
         {
             CopyCurrentImageToClipboard(silent: true);
+        }
+
+        if (_settingsService.Settings.AutoOcrOnReceive && _ocrService.IsCoreReady)
+        {
+            _ = RunOcrForCurrentPhotoAsync(openDrawer: false);
         }
 
         if (forcePopup)
@@ -211,6 +254,7 @@ public partial class MainWindow : Window
         _isMarkupOpen = false;
         MarkupSubBar.Visibility = Visibility.Collapsed;
         CropSubBar.Visibility = Visibility.Collapsed;
+        ResetOcrForPhotoChange();
 
         if (photo is null)
         {
@@ -393,6 +437,10 @@ public partial class MainWindow : Window
         {
             await _storageService.OverwritePhotoAsync(_currentPhoto, editedBitmap);
             UpdatePhotoMetaText();
+            // Invalidate cached OCR result because photo content changed (cropped/rotated/annotated)
+            _currentOcrResult = null;
+            _ocrResultPhotoId = null;
+            OcrStatusBtn.Visibility = Visibility.Collapsed;
             StartBarcodeScan(editedBitmap, resetDismissed: false);
         }
         catch { }
@@ -408,16 +456,17 @@ public partial class MainWindow : Window
 
     private void UpdateHeaderModeHighlights()
     {
-        var activeBg = new SolidColorBrush(System.Windows.Media.Color.FromArgb(45, 96, 205, 255));
+        var activeBg = (System.Windows.Media.Brush)FindResource("AccentTintBrush");
         var transparent = System.Windows.Media.Brushes.Transparent;
 
         CropCmdBtn.Background = EditorCanvas.ActiveTool == EditorTool.Crop ? activeBg : transparent;
         MarkupCmdBtn.Background = _isMarkupOpen ? activeBg : transparent;
+        OcrCmdBtn.Background = _isOcrDrawerOpen ? activeBg : transparent;
     }
 
     private void UpdateActiveMarkupToolVisuals(EditorTool tool)
     {
-        var activeBg = new SolidColorBrush(System.Windows.Media.Color.FromArgb(55, 96, 205, 255));
+        var activeBg = (System.Windows.Media.Brush)FindResource("AccentTintStrongBrush");
         var transparent = System.Windows.Media.Brushes.Transparent;
 
         ToolPenBtn.Background = tool == EditorTool.Pen ? activeBg : transparent;
@@ -429,7 +478,7 @@ public partial class MainWindow : Window
 
     private void UpdateCropAspectVisuals(CropAspectPreset preset)
     {
-        var activeBg = new SolidColorBrush(System.Windows.Media.Color.FromArgb(55, 96, 205, 255));
+        var activeBg = (System.Windows.Media.Brush)FindResource("AccentTintStrongBrush");
         var transparent = System.Windows.Media.Brushes.Transparent;
 
         RatioFreeBtn.Background = preset == CropAspectPreset.Free ? activeBg : transparent;
@@ -441,7 +490,7 @@ public partial class MainWindow : Window
 
     private void UpdateStrokeSizeVisuals(double px)
     {
-        var activeBg = new SolidColorBrush(System.Windows.Media.Color.FromArgb(55, 96, 205, 255));
+        var activeBg = (System.Windows.Media.Brush)FindResource("AccentTintStrongBrush");
         var transparent = System.Windows.Media.Brushes.Transparent;
 
         SizeThinBtn.Background = Math.Abs(px - 3) < 0.5 ? activeBg : transparent;
@@ -498,7 +547,7 @@ public partial class MainWindow : Window
         _toastTimer.Start();
     }
 
-    // --- Header, LED Popup, Overflow Menu & Window Controls ---
+    // --- Header, LED Popup, Overflow Menu, Theme Toggle & Window Controls ---
 
     private void TitleBar_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
@@ -535,9 +584,20 @@ public partial class MainWindow : Window
     private void MenuFlip_Click(object sender, RoutedEventArgs e) { OverflowPopup.IsOpen = false; FlipH_Click(sender, e); }
     private void MenuUndo_Click(object sender, RoutedEventArgs e) { OverflowPopup.IsOpen = false; Undo_Click(sender, e); }
     private void MenuRedo_Click(object sender, RoutedEventArgs e) { OverflowPopup.IsOpen = false; Redo_Click(sender, e); }
+    private void MenuOpenViewer_Click(object sender, RoutedEventArgs e) { OverflowPopup.IsOpen = false; OpenInDefaultViewer_Click(sender, e); }
     private void MenuSaveAs_Click(object sender, RoutedEventArgs e) { OverflowPopup.IsOpen = false; SaveAs_Click(sender, e); }
+    private void MenuThemeToggle_Click(object sender, RoutedEventArgs e) { OverflowPopup.IsOpen = false; ThemeToggleButton_Click(sender, e); }
     private void MenuPin_Click(object sender, RoutedEventArgs e) { OverflowPopup.IsOpen = false; PinButton_Click(sender, e); }
     private void MenuDelete_Click(object sender, RoutedEventArgs e) { OverflowPopup.IsOpen = false; DeleteCurrent_Click(sender, e); }
+
+    private void ThemeToggleButton_Click(object sender, RoutedEventArgs e)
+    {
+        string nextMode = ThemeService.IsCurrentlyDark ? "Light" : "Dark";
+        _settingsService.Settings.ThemeMode = nextMode;
+        _settingsService.Save();
+        ThemeService.ApplyTheme(nextMode);
+        ShowToast(nextMode == "Light" ? "已切换为浅色主题" : "已切换为深色主题");
+    }
 
     private void ToggleMaximize()
     {
@@ -561,7 +621,7 @@ public partial class MainWindow : Window
     private void UpdatePinVisual()
     {
         PinButton.Foreground = Topmost
-            ? new SolidColorBrush(System.Windows.Media.Color.FromRgb(96, 205, 255))
+            ? (System.Windows.Media.Brush)FindResource("AccentBrush")
             : (System.Windows.Media.Brush)FindResource("TextSecondaryBrush");
     }
 
@@ -569,8 +629,30 @@ public partial class MainWindow : Window
 
     public void OpenSettingsModal()
     {
-        var dlg = new SettingsWindow(_settingsService, _storageService) { Owner = this };
+        var dlg = new SettingsWindow(_settingsService, _storageService, _ocrService.ModelManager) { Owner = this };
         dlg.ShowDialog();
+    }
+
+    // --- Open with Windows Default Image Viewer ---
+
+    private void OpenInDefaultViewer_Click(object sender, RoutedEventArgs e)
+    {
+        if (_currentPhoto is null || !File.Exists(_currentPhoto.FilePath))
+        {
+            ShowToast("未找到当前图片文件");
+            return;
+        }
+
+        EditorCanvas.CommitActiveTextBox();
+        try
+        {
+            Process.Start(new ProcessStartInfo(_currentPhoto.FilePath) { UseShellExecute = true });
+            ShowToast("✓ 已使用系统默认图片查看器打开");
+        }
+        catch (Exception ex)
+        {
+            ShowToast($"无法打开图片查看器：{ex.Message}");
+        }
     }
 
     // --- Crop & Markup Commands ---
@@ -584,10 +666,12 @@ public partial class MainWindow : Window
         }
 
         _isMarkupOpen = false;
+        _isOcrDrawerOpen = false;
         MarkupSubBar.Visibility = Visibility.Collapsed;
         UpdateCropAspectVisuals(CropAspectPreset.Free);
         EditorCanvas.ActiveTool = EditorTool.Crop;
         UpdateHeaderModeHighlights();
+        RefreshOverlayDrawersVisibility();
     }
 
     private void CropAspect_Click(object sender, RoutedEventArgs e)
@@ -633,11 +717,12 @@ public partial class MainWindow : Window
 
         _isMarkupOpen = true;
         _isBarcodeDrawerOpen = false;
+        _isOcrDrawerOpen = false;
         MarkupSubBar.Visibility = Visibility.Visible;
         EditorCanvas.ActiveTool = _lastMarkupTool;
         UpdateActiveMarkupToolVisuals(_lastMarkupTool);
         UpdateHeaderModeHighlights();
-        RefreshBarcodeUiVisibility();
+        RefreshOverlayDrawersVisibility();
     }
 
     private void ExitMarkup_Click(object sender, RoutedEventArgs e) => ExitMarkupMode();
@@ -648,7 +733,7 @@ public partial class MainWindow : Window
         MarkupSubBar.Visibility = Visibility.Collapsed;
         EditorCanvas.ActiveTool = EditorTool.DragOut;
         UpdateHeaderModeHighlights();
-        RefreshBarcodeUiVisibility();
+        RefreshOverlayDrawersVisibility();
     }
 
     private void ToolButton_Click(object sender, RoutedEventArgs e)
@@ -668,6 +753,7 @@ public partial class MainWindow : Window
         {
             var col = (System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(hex);
             EditorCanvas.StrokeColor = col;
+            var selectedStroke = (System.Windows.Media.Brush)FindResource("TextPrimaryBrush");
 
             foreach (var child in ColorSwatchesPanel.Children)
             {
@@ -675,9 +761,11 @@ public partial class MainWindow : Window
                 {
                     bool selected = ReferenceEquals(b, btn);
                     el.Stroke = selected
-                        ? System.Windows.Media.Brushes.White
-                        : (b.Tag as string == "#111111" ? new SolidColorBrush(System.Windows.Media.Color.FromRgb(136, 136, 136)) : null);
-                    el.StrokeThickness = selected ? 1.8 : 1.0;
+                        ? selectedStroke
+                        : (b.Tag as string == "#111111" || b.Tag as string == "#FFFFFF"
+                            ? new SolidColorBrush(System.Windows.Media.Color.FromRgb(136, 136, 136))
+                            : null);
+                    el.StrokeThickness = selected ? 1.8 : 0.9;
                 }
             }
         }
@@ -816,14 +904,19 @@ public partial class MainWindow : Window
 
     private void Window_KeyDown(object sender, System.Windows.Input.KeyEventArgs e)
     {
+        // Don't hijack Ctrl+C / Delete / Enter when the user is selecting/editing text inside OcrFullTextBox
+        bool focusInOcrTextBox = ReferenceEquals(Keyboard.FocusedElement, OcrFullTextBox);
+
         if (Keyboard.Modifiers == ModifierKeys.Control)
         {
-            if (e.Key == Key.C) { CopyCurrentImageToClipboard(); e.Handled = true; }
-            else if (e.Key == Key.Z) { EditorCanvas.Undo(); e.Handled = true; }
-            else if (e.Key == Key.Y) { EditorCanvas.Redo(); e.Handled = true; }
+            if (e.Key == Key.C && !focusInOcrTextBox) { CopyCurrentImageToClipboard(); e.Handled = true; }
+            else if (e.Key == Key.Z && !focusInOcrTextBox) { EditorCanvas.Undo(); e.Handled = true; }
+            else if (e.Key == Key.Y && !focusInOcrTextBox) { EditorCanvas.Redo(); e.Handled = true; }
             else if (e.Key == Key.S) { SaveAs_Click(this, new RoutedEventArgs()); e.Handled = true; }
+            else if (e.Key == Key.O) { OpenInDefaultViewer_Click(this, new RoutedEventArgs()); e.Handled = true; }
+            else if (e.Key == Key.T) { OcrCmd_Click(this, new RoutedEventArgs()); e.Handled = true; }
         }
-        else if (e.Key == Key.Enter && EditorCanvas.HasActiveCrop)
+        else if (e.Key == Key.Enter && EditorCanvas.HasActiveCrop && !focusInOcrTextBox)
         {
             EditorCanvas.ApplyCrop();
             UpdateHeaderModeHighlights();
@@ -835,11 +928,17 @@ public partial class MainWindow : Window
         {
             if (ConnectionPopup.IsOpen) { ConnectionPopup.IsOpen = false; e.Handled = true; return; }
             if (OverflowPopup.IsOpen) { OverflowPopup.IsOpen = false; e.Handled = true; return; }
+            if (_isOcrDrawerOpen)
+            {
+                CloseOcrDrawer();
+                e.Handled = true;
+                return;
+            }
             if (_isBarcodeDrawerOpen)
             {
                 _isBarcodeDrawerOpen = false;
                 EditorCanvas.ClearCodeHighlight();
-                RefreshBarcodeUiVisibility();
+                RefreshOverlayDrawersVisibility();
                 e.Handled = true;
                 return;
             }
@@ -856,7 +955,7 @@ public partial class MainWindow : Window
                 e.Handled = true;
             }
         }
-        else if (e.Key == Key.Delete && EditorCanvas.ActiveTool == EditorTool.DragOut)
+        else if (e.Key == Key.Delete && EditorCanvas.ActiveTool == EditorTool.DragOut && !focusInOcrTextBox)
         {
             DeleteCurrent_Click(this, new RoutedEventArgs());
             e.Handled = true;
@@ -872,6 +971,336 @@ public partial class MainWindow : Window
         }
     }
 
+    // --- High-Accuracy Multi-Language OCR (PP-OCRv5 Server + Korean) ---
+
+    private void ResetOcrForPhotoChange()
+    {
+        try { _ocrCts?.Cancel(); _ocrCts?.Dispose(); } catch { }
+        _ocrCts = null;
+        _isOcrRunning = false;
+        _currentOcrResult = null;
+        _ocrResultPhotoId = null;
+        _isOcrDrawerOpen = false;
+        OcrLinesList.ItemsSource = null;
+        OcrFullTextBox.Text = string.Empty;
+        OcrMetaBadgeText.Text = string.Empty;
+        OcrStatusBtn.Visibility = Visibility.Collapsed;
+        EditorCanvas.ClearCodeHighlight();
+        UpdateHeaderModeHighlights();
+        RefreshOverlayDrawersVisibility();
+    }
+
+    private void OcrCmd_Click(object sender, RoutedEventArgs e)
+    {
+        if (_currentPhoto is null || EditorCanvas.CurrentBitmap is null) return;
+
+        // Exit edit modes cleanly so user isn't stuck
+        if (EditorCanvas.ActiveTool == EditorTool.Crop)
+            EditorCanvas.CancelCrop();
+        if (_isMarkupOpen)
+            ExitMarkupMode();
+
+        if (_isOcrDrawerOpen && !_isOcrRunning)
+        {
+            CloseOcrDrawer();
+            return;
+        }
+
+        _isBarcodeDrawerOpen = false;
+        _isOcrDrawerOpen = true;
+        UpdateHeaderModeHighlights();
+        RefreshOverlayDrawersVisibility();
+
+        // If we already have a cached result for this exact photo & mode, show it immediately!
+        if (_currentOcrResult is not null &&
+            _ocrResultPhotoId == _currentPhoto.Id &&
+            _currentOcrResult.Mode == _ocrLanguageMode)
+        {
+            RenderOcrResultView();
+            return;
+        }
+
+        if (!_ocrService.IsCoreReady)
+        {
+            ShowOcrState(missingModel: true);
+            return;
+        }
+
+        _ = RunOcrForCurrentPhotoAsync(openDrawer: true);
+    }
+
+    private void CloseOcrDrawer()
+    {
+        _isOcrDrawerOpen = false;
+        EditorCanvas.ClearCodeHighlight();
+        UpdateHeaderModeHighlights();
+        RefreshOverlayDrawersVisibility();
+    }
+
+    private void CloseOcrDrawer_Click(object sender, RoutedEventArgs e) => CloseOcrDrawer();
+
+    private void OcrRerun_Click(object sender, RoutedEventArgs e)
+    {
+        if (_currentPhoto is null || EditorCanvas.CurrentBitmap is null) return;
+        if (!_ocrService.IsCoreReady)
+        {
+            ShowOcrState(missingModel: true);
+            return;
+        }
+        _ = RunOcrForCurrentPhotoAsync(openDrawer: true);
+    }
+
+    private void OcrCancel_Click(object sender, RoutedEventArgs e)
+    {
+        try { _ocrCts?.Cancel(); } catch { }
+    }
+
+    private void OcrModeSwitch_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is System.Windows.Controls.Button btn && btn.Tag is string tag &&
+            Enum.TryParse<OcrLanguageMode>(tag, true, out var nextMode))
+        {
+            if (_ocrLanguageMode == nextMode && _currentOcrResult is not null) return;
+            _ocrLanguageMode = nextMode;
+            _settingsService.Settings.OcrLanguageMode = nextMode.ToString();
+            _settingsService.Save();
+            UpdateOcrSegmentVisuals();
+
+            if (_currentPhoto is not null && EditorCanvas.CurrentBitmap is not null && _ocrService.IsCoreReady)
+            {
+                _ = RunOcrForCurrentPhotoAsync(openDrawer: true);
+            }
+        }
+    }
+
+    private void OcrViewMode_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is System.Windows.Controls.Button btn && btn.Tag is string tag)
+        {
+            _ocrShowLinesView = string.Equals(tag, "Lines", StringComparison.OrdinalIgnoreCase);
+            if (!_ocrShowLinesView) EditorCanvas.ClearCodeHighlight();
+            UpdateOcrSegmentVisuals();
+            if (_currentOcrResult is not null && _currentOcrResult.LineCount > 0)
+                RenderOcrResultView();
+        }
+    }
+
+    private void UpdateOcrSegmentVisuals()
+    {
+        var activeBg = (System.Windows.Media.Brush)FindResource("AccentBrush");
+        var activeFg = (System.Windows.Media.Brush)FindResource("AccentForegroundBrush");
+        var normalFg = (System.Windows.Media.Brush)FindResource("TextSecondaryBrush");
+
+        void StyleBtn(System.Windows.Controls.Button btn, bool active)
+        {
+            btn.Background = active ? activeBg : System.Windows.Media.Brushes.Transparent;
+            btn.Foreground = active ? activeFg : normalFg;
+            btn.FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal;
+        }
+
+        StyleBtn(OcrModeAutoBtn, _ocrLanguageMode == OcrLanguageMode.Auto);
+        StyleBtn(OcrModeCjkBtn, _ocrLanguageMode == OcrLanguageMode.CjkEn);
+        StyleBtn(OcrModeKoBtn, _ocrLanguageMode == OcrLanguageMode.KoreanEn);
+
+        StyleBtn(OcrViewFullBtn, !_ocrShowLinesView);
+        StyleBtn(OcrViewLinesBtn, _ocrShowLinesView);
+    }
+
+    private async void OcrDrawerDownload_Click(object sender, RoutedEventArgs e)
+    {
+        if (_ocrDownloadCts is not null)
+        {
+            _ocrDownloadCts.Cancel();
+            return;
+        }
+
+        _ocrDownloadCts = new CancellationTokenSource();
+        OcrDrawerDownloadBtn.Content = "取消下载";
+        OcrDrawerDownloadBar.Visibility = Visibility.Visible;
+        OcrDrawerDownloadStatus.Visibility = Visibility.Visible;
+        OcrDrawerDownloadBar.Value = 0;
+        OcrDrawerDownloadStatus.Text = "正在连接模型源...";
+
+        var progress = new Progress<OcrDownloadProgress>(p =>
+        {
+            OcrDrawerDownloadBar.Value = p.OverallPercent;
+            OcrDrawerDownloadStatus.Text = p.StatusText;
+        });
+
+        try
+        {
+            await _ocrService.ModelManager.EnsureModelsDownloadedAsync(progress, _ocrDownloadCts.Token);
+            ShowToast("✓ OCR 高精度模型已就绪");
+            if (_currentPhoto is not null && EditorCanvas.CurrentBitmap is not null)
+            {
+                await RunOcrForCurrentPhotoAsync(openDrawer: true);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            OcrDrawerDownloadStatus.Text = "已取消模型下载";
+        }
+        catch (Exception ex)
+        {
+            OcrDrawerDownloadStatus.Text = $"下载失败：{ex.Message}";
+        }
+        finally
+        {
+            _ocrDownloadCts.Dispose();
+            _ocrDownloadCts = null;
+            OcrDrawerDownloadBtn.Content = "一键下载并识别";
+        }
+    }
+
+    private async Task RunOcrForCurrentPhotoAsync(bool openDrawer)
+    {
+        var photo = _currentPhoto;
+        var bitmap = EditorCanvas.CurrentBitmap;
+        if (photo is null || bitmap is null) return;
+
+        try { _ocrCts?.Cancel(); _ocrCts?.Dispose(); } catch { }
+        var cts = new CancellationTokenSource();
+        _ocrCts = cts;
+        _isOcrRunning = true;
+
+        if (openDrawer)
+        {
+            _isBarcodeDrawerOpen = false;
+            _isOcrDrawerOpen = true;
+            UpdateHeaderModeHighlights();
+            RefreshOverlayDrawersVisibility();
+        }
+
+        ShowOcrState(loading: true);
+        OcrLoadingStatusText.Text = "正在高精度分析图像...";
+        OcrLoadingBar.IsIndeterminate = true;
+        OcrMetaBadgeText.Text = "识别中...";
+
+        var progress = new Progress<(int Completed, int Total, string Stage)>(p =>
+        {
+            if (cts.IsCancellationRequested) return;
+            OcrLoadingStatusText.Text = p.Stage;
+            if (p.Total > 0)
+            {
+                OcrLoadingBar.IsIndeterminate = false;
+                OcrLoadingBar.Value = Math.Clamp((double)p.Completed / p.Total * 100.0, 0, 100);
+            }
+            else
+            {
+                OcrLoadingBar.IsIndeterminate = true;
+            }
+        });
+
+        try
+        {
+            var result = await _ocrService.RecognizeAsync(bitmap, _ocrLanguageMode, progress, cts.Token);
+            if (cts.IsCancellationRequested || !ReferenceEquals(_currentPhoto, photo)) return;
+
+            _currentOcrResult = result;
+            _ocrResultPhotoId = photo.Id;
+            _isOcrRunning = false;
+
+            if (result.LineCount > 0)
+            {
+                OcrStatusCountText.Text = $"{result.LineCount} 行";
+                OcrStatusBtn.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                OcrStatusBtn.Visibility = Visibility.Collapsed;
+            }
+
+            RenderOcrResultView();
+        }
+        catch (OperationCanceledException)
+        {
+            _isOcrRunning = false;
+            OcrMetaBadgeText.Text = "";
+            if (_currentOcrResult is not null && _ocrResultPhotoId == _currentPhoto?.Id)
+                RenderOcrResultView();
+            else
+                ShowOcrState(empty: true, emptyMessage: "已取消文字识别");
+        }
+        catch (Exception ex)
+        {
+            _isOcrRunning = false;
+            OcrMetaBadgeText.Text = "";
+            ShowOcrState(empty: true, emptyMessage: $"识别失败：{ex.Message}");
+        }
+    }
+
+    private void RenderOcrResultView()
+    {
+        if (_currentOcrResult is null || _currentOcrResult.LineCount == 0)
+        {
+            OcrMetaBadgeText.Text = _currentOcrResult is not null ? $"0 行 · {_currentOcrResult.ElapsedMs / 1000.0:F1}s" : "";
+            ShowOcrState(empty: true, emptyMessage: "未检测到可识别的文字");
+            return;
+        }
+
+        var r = _currentOcrResult;
+        string koTag = r.UsedKoreanFallback && r.Mode == OcrLanguageMode.Auto ? " · 含韩语" : "";
+        OcrMetaBadgeText.Text = $"{r.LineCount} 行 · {r.ElapsedMs / 1000.0:F1}s{koTag}";
+
+        OcrFullTextBox.Text = r.FullText;
+        OcrLinesList.ItemsSource = r.Lines;
+
+        ShowOcrState(showResults: true);
+    }
+
+    private void ShowOcrState(
+        bool missingModel = false,
+        bool loading = false,
+        bool empty = false,
+        bool showResults = false,
+        string? emptyMessage = null)
+    {
+        OcrModelMissingPanel.Visibility = missingModel ? Visibility.Visible : Visibility.Collapsed;
+        OcrLoadingPanel.Visibility = loading ? Visibility.Visible : Visibility.Collapsed;
+        OcrEmptyPanel.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
+        if (!string.IsNullOrEmpty(emptyMessage)) OcrEmptyText.Text = emptyMessage;
+
+        OcrFullTextBox.Visibility = showResults && !_ocrShowLinesView ? Visibility.Visible : Visibility.Collapsed;
+        OcrLinesScroll.Visibility = showResults && _ocrShowLinesView ? Visibility.Visible : Visibility.Collapsed;
+        OcrFooterBar.Visibility = showResults ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void OcrCopyAll_Click(object sender, RoutedEventArgs e)
+    {
+        var text = OcrFullTextBox.Text;
+        if (string.IsNullOrWhiteSpace(text)) return;
+        CopyDetectedText(text, "✓ 已复制全部识别文字");
+    }
+
+    private void OcrCopyMerged_Click(object sender, RoutedEventArgs e)
+    {
+        if (_currentOcrResult is null || string.IsNullOrWhiteSpace(_currentOcrResult.MergedParagraphText)) return;
+        CopyDetectedText(_currentOcrResult.MergedParagraphText, "✓ 已复制合并后的连贯段落");
+    }
+
+    private void OcrLineCard_MouseEnter(object sender, System.Windows.Input.MouseEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.DataContext is OcrLineResult line)
+            EditorCanvas.HighlightNormalizedRegion(line.NormalizedBounds, line.IndexBadge);
+    }
+
+    private void OcrLineCard_MouseLeave(object sender, System.Windows.Input.MouseEventArgs e)
+    {
+        EditorCanvas.ClearCodeHighlight();
+    }
+
+    private void OcrLineText_Click(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.DataContext is OcrLineResult line)
+            CopyDetectedText(line.Text, "✓ 已复制该行文字");
+    }
+
+    private void OcrLineCopy_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.DataContext is OcrLineResult line)
+            CopyDetectedText(line.Text, "✓ 已复制该行文字");
+    }
+
     // --- QR / Barcode Auto-Recognition & Selective Actions ---
 
     private void ClearBarcodeResults()
@@ -883,7 +1312,7 @@ public partial class MainWindow : Window
         _isBarcodeDrawerOpen = false;
         BarcodeResultsList.ItemsSource = null;
         EditorCanvas.ClearCodeHighlight();
-        RefreshBarcodeUiVisibility();
+        RefreshOverlayDrawersVisibility();
     }
 
     private async void StartBarcodeScan(BitmapSource bitmap, bool resetDismissed)
@@ -901,7 +1330,7 @@ public partial class MainWindow : Window
         _detectedCodes = [];
         BarcodeResultsList.ItemsSource = null;
         EditorCanvas.ClearCodeHighlight();
-        RefreshBarcodeUiVisibility();
+        RefreshOverlayDrawersVisibility();
 
         try
         {
@@ -911,7 +1340,7 @@ public partial class MainWindow : Window
             _detectedCodes = results;
             BarcodeResultsList.ItemsSource = _detectedCodes;
             UpdateBarcodeContentDisplay();
-            RefreshBarcodeUiVisibility();
+            RefreshOverlayDrawersVisibility();
         }
         catch (OperationCanceledException)
         {
@@ -950,34 +1379,40 @@ public partial class MainWindow : Window
         }
     }
 
-    private void RefreshBarcodeUiVisibility()
+    private void RefreshOverlayDrawersVisibility()
     {
-        bool hasCodes = _detectedCodes.Count > 0 && _currentPhoto is not null;
+        bool hasPhoto = _currentPhoto is not null;
+        bool hasCodes = _detectedCodes.Count > 0 && hasPhoto;
         bool isEditing = _isMarkupOpen || EditorCanvas.ActiveTool != EditorTool.DragOut;
 
         BarcodeStatusBtn.Visibility = hasCodes ? Visibility.Visible : Visibility.Collapsed;
+        OcrStatusBtn.Visibility = (hasPhoto && _currentOcrResult is { LineCount: > 0 } && _ocrResultPhotoId == _currentPhoto?.Id)
+            ? Visibility.Visible
+            : Visibility.Collapsed;
 
-        if (!hasCodes || isEditing)
+        if (!hasPhoto || isEditing)
         {
             BarcodeQuickBar.Visibility = Visibility.Collapsed;
             BarcodeDrawer.Visibility = Visibility.Collapsed;
+            OcrDrawer.Visibility = Visibility.Collapsed;
             EditorCanvas.ClearCodeHighlight();
             return;
         }
 
-        BarcodeDrawer.Visibility = _isBarcodeDrawerOpen ? Visibility.Visible : Visibility.Collapsed;
-        BarcodeQuickBar.Visibility = (!_isBarcodeDrawerOpen && !_barcodeQuickBarDismissed)
+        OcrDrawer.Visibility = _isOcrDrawerOpen ? Visibility.Visible : Visibility.Collapsed;
+        BarcodeDrawer.Visibility = (!_isOcrDrawerOpen && hasCodes && _isBarcodeDrawerOpen) ? Visibility.Visible : Visibility.Collapsed;
+        BarcodeQuickBar.Visibility = (hasCodes && !_isBarcodeDrawerOpen && !_barcodeQuickBarDismissed)
             ? Visibility.Visible
             : Visibility.Collapsed;
     }
 
-    private void CopyDetectedText(string text)
+    private void CopyDetectedText(string text, string toastMsg = "✓ 已复制识别内容")
     {
         if (string.IsNullOrEmpty(text)) return;
         try
         {
             System.Windows.Clipboard.SetText(text);
-            ShowToast("✓ 已复制识别内容");
+            ShowToast(toastMsg);
         }
         catch
         {
@@ -1055,30 +1490,31 @@ public partial class MainWindow : Window
     {
         if (_detectedCodes.Count == 0) return;
 
-        // If user clicks bottom bar icon while editing, exit edit mode cleanly first
         if (EditorCanvas.ActiveTool == EditorTool.Crop)
             EditorCanvas.CancelCrop();
         if (_isMarkupOpen)
             ExitMarkupMode();
 
+        _isOcrDrawerOpen = false;
         _isBarcodeDrawerOpen = !_isBarcodeDrawerOpen;
         if (!_isBarcodeDrawerOpen)
             EditorCanvas.ClearCodeHighlight();
-        RefreshBarcodeUiVisibility();
+        UpdateHeaderModeHighlights();
+        RefreshOverlayDrawersVisibility();
     }
 
     private void CloseBarcodeDrawer_Click(object sender, RoutedEventArgs e)
     {
         _isBarcodeDrawerOpen = false;
         EditorCanvas.ClearCodeHighlight();
-        RefreshBarcodeUiVisibility();
+        RefreshOverlayDrawersVisibility();
     }
 
     private void DismissBarcodeQuickBar_Click(object sender, RoutedEventArgs e)
     {
         _barcodeQuickBarDismissed = true;
         EditorCanvas.ClearCodeHighlight();
-        RefreshBarcodeUiVisibility();
+        RefreshOverlayDrawersVisibility();
     }
 
     private void BarcodeCard_MouseEnter(object sender, System.Windows.Input.MouseEventArgs e)
@@ -1113,7 +1549,4 @@ public partial class MainWindow : Window
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool SetForegroundWindow(IntPtr hWnd);
-
-    [DllImport("dwmapi.dll")]
-    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 }
