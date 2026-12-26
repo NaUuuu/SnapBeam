@@ -3,9 +3,8 @@ import Darwin
 
 /// Dual LAN discovery on iOS:
 /// 1) Native Bonjour / mDNS (_snapbeam._tcp) via NetServiceBrowser
-/// 2) UDP Broadcast Probe & Beacon Listener on port 27450
-/// Safely tears down all sockets on background and recreates fresh sockets on foreground
-/// to prevent iOS background socket-reclaim / SIGPIPE crashes.
+/// 2) Subnet-directed + global UDP Broadcast Probe & Beacon Listener on port 27450
+/// Safely tears down all sockets on background and recreates fresh sockets on foreground.
 final class DiscoveryService: NSObject, ObservableObject {
     @Published private(set) var hosts: [DiscoveredHost] = []
 
@@ -18,6 +17,7 @@ final class DiscoveryService: NSObject, ObservableObject {
     private let stateLock = NSLock()
     private var udpSocket: Int32 = -1
     private var isRunning = false
+    private var isProbePaused = false
     private var generation: UInt64 = 0
 
     private let udpListenQueue = DispatchQueue(label: "com.nauuuu.snapbeam.udp.listen", qos: .userInitiated)
@@ -31,6 +31,7 @@ final class DiscoveryService: NSObject, ObservableObject {
 
     func start() {
         stateLock.lock()
+        isProbePaused = false
         if isRunning {
             stateLock.unlock()
             sendUdpProbeBurst()
@@ -45,15 +46,21 @@ final class DiscoveryService: NSObject, ObservableObject {
         startUdpDiscovery(expectedGen: activeGen)
     }
 
+    func setProbingPaused(_ paused: Bool) {
+        stateLock.lock()
+        isProbePaused = paused
+        stateLock.unlock()
+    }
+
     func stop() {
         stateLock.lock()
         isRunning = false
+        isProbePaused = true
         generation &+= 1
         let fdToShutdown = udpSocket
         stateLock.unlock()
 
         if fdToShutdown >= 0 {
-            // Wake up any blocked recvfrom safely; actual close() happens on udpListenQueue
             Darwin.shutdown(fdToShutdown, SHUT_RDWR)
         }
 
@@ -75,6 +82,57 @@ final class DiscoveryService: NSObject, ObservableObject {
 
     deinit {
         stop()
+    }
+
+    /// Lightweight one-shot UDP discovery used by background sync tasks when cached IP is unreachable.
+    func quickOneShotProbe(timeout: TimeInterval = 1.4) async -> DiscoveredHost? {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async { [discoveryPort] in
+                let fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
+                guard fd >= 0 else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                defer { Darwin.close(fd) }
+
+                var yes: Int32 = 1
+                setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &yes, socklen_t(MemoryLayout<Int32>.size))
+                setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, socklen_t(MemoryLayout<Int32>.size))
+                let secs = Int(timeout)
+                let usecs = Int32((timeout - Double(secs)) * 1_000_000)
+                var tv = timeval(tv_sec: secs, tv_usec: max(100_000, usecs))
+                setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+
+                Self.sendProbePackets(on: fd, port: discoveryPort)
+
+                var buffer = [UInt8](repeating: 0, count: 2048)
+                var senderAddr = sockaddr_in()
+                var senderLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+                let count = withUnsafeMutablePointer(to: &senderAddr) {
+                    $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                        recvfrom(fd, &buffer, buffer.count, 0, $0, &senderLen)
+                    }
+                }
+                if count > 0 {
+                    let data = Data(buffer[0..<count])
+                    if let pkt = try? JSONDecoder().decode(UdpDiscoveryPacket.self, from: data),
+                       pkt.app == "SnapBeam",
+                       let ip = pkt.ip, !ip.isEmpty,
+                       let port = pkt.port {
+                        let host = DiscoveredHost(
+                            id: pkt.id ?? "\(ip):\(port)",
+                            name: pkt.name ?? ip,
+                            ip: ip,
+                            port: port,
+                            lastSeen: Date()
+                        )
+                        continuation.resume(returning: host)
+                        return
+                    }
+                }
+                continuation.resume(returning: nil)
+            }
+        }
     }
 
     private func isCurrentGeneration(_ gen: UInt64) -> Bool {
@@ -113,8 +171,7 @@ final class DiscoveryService: NSObject, ObservableObject {
             setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &yes, socklen_t(MemoryLayout<Int32>.size))
             setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, socklen_t(MemoryLayout<Int32>.size))
 
-            // 500ms receive timeout so loop exits cleanly on stop without hanging or racing fd reuse
-            var tv = timeval(tv_sec: 0, tv_usec: 500_000)
+            var tv = timeval(tv_sec: 0, tv_usec: 400_000)
             setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
 
             var addr = sockaddr_in()
@@ -167,7 +224,6 @@ final class DiscoveryService: NSObject, ObservableObject {
                     if err == EAGAIN || err == EWOULDBLOCK || err == EINTR {
                         continue
                     }
-                    // Socket revoked by iOS or shut down -> exit cleanly
                     break
                 }
             }
@@ -184,10 +240,15 @@ final class DiscoveryService: NSObject, ObservableObject {
     private func startProbeTimer(expectedGen: UInt64) {
         probeTimer?.cancel()
         let timer = DispatchSource.makeTimerSource(queue: udpSendQueue)
-        timer.schedule(deadline: .now() + 2.0, repeating: 2.5)
+        timer.schedule(deadline: .now() + 1.5, repeating: 1.8)
         timer.setEventHandler { [weak self] in
             guard let self, self.isCurrentGeneration(expectedGen) else { return }
-            self.sendUdpProbeInternal()
+            self.stateLock.lock()
+            let paused = self.isProbePaused
+            self.stateLock.unlock()
+            if !paused {
+                self.sendUdpProbeInternal()
+            }
         }
         timer.resume()
         probeTimer = timer
@@ -197,10 +258,10 @@ final class DiscoveryService: NSObject, ObservableObject {
         udpSendQueue.async { [weak self] in
             self?.sendUdpProbeInternal()
         }
-        udpSendQueue.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+        udpSendQueue.asyncAfter(deadline: .now() + 0.12) { [weak self] in
             self?.sendUdpProbeInternal()
         }
-        udpSendQueue.asyncAfter(deadline: .now() + 0.7) { [weak self] in
+        udpSendQueue.asyncAfter(deadline: .now() + 0.35) { [weak self] in
             self?.sendUdpProbeInternal()
         }
     }
@@ -210,19 +271,68 @@ final class DiscoveryService: NSObject, ObservableObject {
         let fd = isRunning ? udpSocket : -1
         stateLock.unlock()
         guard fd >= 0 else { return }
+        Self.sendProbePackets(on: fd, port: discoveryPort)
+    }
 
+    /// Sends discovery probe to both every active IPv4 subnet directed broadcast (e.g. 192.168.0.255)
+    /// and global 255.255.255.255 for fast, reliable LAN response across all routers.
+    private static func sendProbePackets(on fd: Int32, port: UInt16) {
         let message = Array("SNAPBEAM_DISCOVER_V1".utf8)
-        var target = sockaddr_in()
-        target.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-        target.sin_family = sa_family_t(AF_INET)
-        target.sin_port = discoveryPort.bigEndian
-        target.sin_addr = in_addr(s_addr: INADDR_BROADCAST)
+        var targets = getSubnetBroadcastAddresses()
+        targets.insert(INADDR_BROADCAST)
 
-        _ = withUnsafePointer(to: &target) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                sendto(fd, message, message.count, 0, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+        for addrRaw in targets {
+            var target = sockaddr_in()
+            target.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+            target.sin_family = sa_family_t(AF_INET)
+            target.sin_port = port.bigEndian
+            target.sin_addr = in_addr(s_addr: addrRaw)
+
+            _ = withUnsafePointer(to: &target) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    sendto(fd, message, message.count, 0, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                }
             }
         }
+    }
+
+    private static func getSubnetBroadcastAddresses() -> Set<in_addr_t> {
+        var result = Set<in_addr_t>()
+        var ifaddr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return result }
+        defer { freeifaddrs(ifaddr) }
+
+        var ptr: UnsafeMutablePointer<ifaddrs>? = first
+        while let current = ptr {
+            defer { ptr = current.pointee.ifa_next }
+            let flags = Int32(current.pointee.ifa_flags)
+            guard (flags & IFF_UP) != 0,
+                  (flags & IFF_RUNNING) != 0,
+                  (flags & IFF_LOOPBACK) == 0,
+                  (flags & IFF_BROADCAST) != 0,
+                  let sa = current.pointee.ifa_addr,
+                  sa.pointee.sa_family == sa_family_t(AF_INET) else {
+                continue
+            }
+
+            if let dst = current.pointee.ifa_dstaddr, dst.pointee.sa_family == sa_family_t(AF_INET) {
+                let sin = dst.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee }
+                if sin.sin_addr.s_addr != 0 {
+                    result.insert(sin.sin_addr.s_addr)
+                    continue
+                }
+            }
+
+            if let mask = current.pointee.ifa_netmask, mask.pointee.sa_family == sa_family_t(AF_INET) {
+                let ipSin = sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee }
+                let maskSin = mask.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee }
+                let bcast = ipSin.sin_addr.s_addr | ~maskSin.sin_addr.s_addr
+                if bcast != 0 {
+                    result.insert(bcast)
+                }
+            }
+        }
+        return result
     }
 
     private struct UdpDiscoveryPacket: Decodable {
@@ -268,7 +378,7 @@ extension DiscoveryService: NetServiceBrowserDelegate, NetServiceDelegate {
     func netServiceBrowser(_ browser: NetServiceBrowser, didFind service: NetService, moreComing: Bool) {
         resolvingServices.append(service)
         service.delegate = self
-        service.resolve(withTimeout: 4.0)
+        service.resolve(withTimeout: 3.0)
     }
 
     func netServiceDidResolveAddress(_ sender: NetService) {

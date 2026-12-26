@@ -168,7 +168,7 @@ public sealed class DiscoveryService : IDisposable
         var payload = new
         {
             app = "SnapBeam",
-            version = "1.0.4",
+            version = "1.0.5",
             id = s.InstanceId,
             name = s.DeviceName,
             ip = localIp,
@@ -240,7 +240,7 @@ public sealed class DiscoveryService : IDisposable
             }
             catch { }
 
-            try { await Task.Delay(2500, ct); }
+            try { await Task.Delay(1500, ct); }
             catch (OperationCanceledException) { break; }
         }
     }

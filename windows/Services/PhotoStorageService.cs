@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using System.IO;
 using System.Windows;
+using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using SnapBeam.Models;
 
@@ -43,7 +44,7 @@ public sealed class PhotoStorageService
         var items = new List<CapturedPhoto>();
         foreach (var fi in toKeep)
         {
-            var photo = CreatePhotoModel(fi.FullName, "已保存", fi.CreationTime);
+            var photo = CreatePhotoModelFromDisk(fi.FullName, "已保存", fi.CreationTime);
             if (photo is not null)
                 items.Add(photo);
         }
@@ -67,17 +68,23 @@ public sealed class PhotoStorageService
         var fileName = $"SnapBeam_{timestamp:yyyyMMdd_HHmmss_fff}{extension}";
         var fullPath = Path.Combine(_settingsService.Settings.SaveFolder, fileName);
 
-        await File.WriteAllBytesAsync(fullPath, imageBytes);
+        // Decode + normalize EXIF orientation off the UI thread so iPhone can send raw hardware JPEG with zero re-encode delay!
+        var (uprightBitmap, finalBytes, thumb) = await Task.Run(() => DecodeNormalizeAndPrepare(imageBytes, extension));
 
-        var photo = CreatePhotoModel(fullPath, string.IsNullOrWhiteSpace(sourceDevice) ? "iPhone" : sourceDevice, timestamp)
-                    ?? new CapturedPhoto
-                    {
-                        FilePath = fullPath,
-                        SourceDevice = sourceDevice,
-                        CapturedAt = timestamp,
-                        ModifiedAt = timestamp,
-                        FileSizeBytes = imageBytes.Length
-                    };
+        await File.WriteAllBytesAsync(fullPath, finalBytes);
+
+        var photo = new CapturedPhoto
+        {
+            FilePath = fullPath,
+            SourceDevice = string.IsNullOrWhiteSpace(sourceDevice) ? "iPhone" : sourceDevice,
+            CapturedAt = timestamp,
+            ModifiedAt = timestamp,
+            Width = uprightBitmap?.PixelWidth ?? 0,
+            Height = uprightBitmap?.PixelHeight ?? 0,
+            FileSizeBytes = finalBytes.Length,
+            Thumbnail = thumb,
+            PendingDisplayBitmap = uprightBitmap
+        };
 
         await System.Windows.Application.Current.Dispatcher.InvokeAsync(() =>
         {
@@ -106,7 +113,7 @@ public sealed class PhotoStorageService
 
         await File.WriteAllBytesAsync(photo.FilePath, bytes);
 
-        var thumb = CreateThumbnail(bytes, 160);
+        var thumb = CreateThumbnailFromBitmap(editedBitmap, 160);
         await System.Windows.Application.Current.Dispatcher.InvokeAsync(() =>
         {
             photo.Width = editedBitmap.PixelWidth;
@@ -114,6 +121,7 @@ public sealed class PhotoStorageService
             photo.FileSizeBytes = bytes.Length;
             photo.ModifiedAt = DateTime.Now;
             photo.Thumbnail = thumb;
+            photo.PendingDisplayBitmap = null;
         });
     }
 
@@ -152,14 +160,7 @@ public sealed class PhotoStorageService
         {
             if (!File.Exists(filePath)) return null;
             var bytes = File.ReadAllBytes(filePath);
-            using var ms = new MemoryStream(bytes);
-            var bmp = new BitmapImage();
-            bmp.BeginInit();
-            bmp.CacheOption = BitmapCacheOption.OnLoad;
-            bmp.CreateOptions = BitmapCreateOptions.IgnoreColorProfile;
-            bmp.StreamSource = ms;
-            bmp.EndInit();
-            bmp.Freeze();
+            var (bmp, _, _) = DecodeNormalizeAndPrepare(bytes, Path.GetExtension(filePath), reencodeIfRotated: false, buildThumb: false);
             return bmp;
         }
         catch
@@ -181,23 +182,116 @@ public sealed class PhotoStorageService
         }
     }
 
-    private static CapturedPhoto? CreatePhotoModel(string fullPath, string sourceDevice, DateTime capturedAt)
+    private static (BitmapSource? Upright, byte[] FinalBytes, BitmapSource? Thumb) DecodeNormalizeAndPrepare(
+        byte[] rawBytes,
+        string extension,
+        bool reencodeIfRotated = true,
+        bool buildThumb = true)
+    {
+        try
+        {
+            using var ms = new MemoryStream(rawBytes);
+            var decoder = BitmapDecoder.Create(ms, BitmapCreateOptions.IgnoreColorProfile, BitmapCacheOption.OnLoad);
+            if (decoder.Frames.Count == 0)
+                return (null, rawBytes, null);
+
+            BitmapFrame frame = decoder.Frames[0];
+            ushort orientation = ReadExifOrientation(frame);
+            BitmapSource upright = ApplyExifOrientation(frame, orientation);
+            if (upright.CanFreeze) upright.Freeze();
+
+            byte[] finalBytes = rawBytes;
+            if (reencodeIfRotated && orientation != 1)
+            {
+                // Persist upright pixels so dragging out into apps that ignore EXIF orientation always shows upright
+                BitmapEncoder encoder = extension.Equals(".png", StringComparison.OrdinalIgnoreCase)
+                    ? new PngBitmapEncoder()
+                    : new JpegBitmapEncoder { QualityLevel = 92 };
+                encoder.Frames.Add(BitmapFrame.Create(upright));
+                using var outMs = new MemoryStream(rawBytes.Length);
+                encoder.Save(outMs);
+                finalBytes = outMs.ToArray();
+            }
+
+            BitmapSource? thumb = buildThumb ? CreateThumbnailFromBitmap(upright, 160) : null;
+            return (upright, finalBytes, thumb);
+        }
+        catch
+        {
+            return (null, rawBytes, null);
+        }
+    }
+
+    private static ushort ReadExifOrientation(BitmapFrame frame)
+    {
+        try
+        {
+            if (frame.Metadata is BitmapMetadata meta && meta.ContainsQuery("System.Photo.Orientation"))
+            {
+                var val = meta.GetQuery("System.Photo.Orientation");
+                if (val is ushort u) return u;
+            }
+            if (frame.Metadata is BitmapMetadata meta2 && meta2.ContainsQuery("/app1/ifd/{ushort=274}"))
+            {
+                var val = meta2.GetQuery("/app1/ifd/{ushort=274}");
+                if (val is ushort u) return u;
+            }
+        }
+        catch { }
+        return 1;
+    }
+
+    private static BitmapSource ApplyExifOrientation(BitmapSource source, ushort orientation)
+    {
+        Transform? transform = orientation switch
+        {
+            2 => new ScaleTransform(-1, 1),
+            3 => new RotateTransform(180),
+            4 => new ScaleTransform(1, -1),
+            5 => CreateGroup(new RotateTransform(90), new ScaleTransform(-1, 1)),
+            6 => new RotateTransform(90),
+            7 => CreateGroup(new RotateTransform(270), new ScaleTransform(-1, 1)),
+            8 => new RotateTransform(270),
+            _ => null
+        };
+
+        if (transform is null) return source;
+        var transformed = new TransformedBitmap(source, transform);
+        // Materialize into Pbgra32/Bgr32 once so subsequent renders and crops don't recompute transform
+        var formatted = new FormatConvertedBitmap(transformed, PixelFormats.Bgr32, null, 0);
+        if (formatted.CanFreeze) formatted.Freeze();
+        return formatted;
+    }
+
+    private static TransformGroup CreateGroup(params Transform[] transforms)
+    {
+        var tg = new TransformGroup();
+        foreach (var t in transforms) tg.Children.Add(t);
+        return tg;
+    }
+
+    private static CapturedPhoto? CreatePhotoModelFromDisk(string fullPath, string sourceDevice, DateTime capturedAt)
     {
         try
         {
             var bytes = File.ReadAllBytes(fullPath);
             int width = 0, height = 0;
+            ushort orientation = 1;
             using (var ms = new MemoryStream(bytes))
             {
                 var decoder = BitmapDecoder.Create(ms, BitmapCreateOptions.DelayCreation, BitmapCacheOption.None);
                 if (decoder.Frames.Count > 0)
                 {
-                    width = decoder.Frames[0].PixelWidth;
-                    height = decoder.Frames[0].PixelHeight;
+                    var f = decoder.Frames[0];
+                    width = f.PixelWidth;
+                    height = f.PixelHeight;
+                    orientation = ReadExifOrientation(f);
+                    if (orientation is 5 or 6 or 7 or 8)
+                        (width, height) = (height, width);
                 }
             }
 
-            var thumb = CreateThumbnail(bytes, 160);
+            var thumb = CreateThumbnail(bytes, 160, orientation);
             return new CapturedPhoto
             {
                 FilePath = fullPath,
@@ -216,7 +310,25 @@ public sealed class PhotoStorageService
         }
     }
 
-    private static BitmapSource? CreateThumbnail(byte[] bytes, int decodePixelWidth)
+    private static BitmapSource? CreateThumbnailFromBitmap(BitmapSource source, int maxWidth)
+    {
+        try
+        {
+            if (source.PixelWidth <= 0 || source.PixelHeight <= 0) return null;
+            double scale = Math.Min(1.0, (double)maxWidth / source.PixelWidth);
+            BitmapSource thumb = scale < 0.99
+                ? new TransformedBitmap(source, new ScaleTransform(scale, scale))
+                : source;
+            if (thumb.CanFreeze) thumb.Freeze();
+            return thumb;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static BitmapSource? CreateThumbnail(byte[] bytes, int decodePixelWidth, ushort orientation = 1)
     {
         try
         {
@@ -228,7 +340,9 @@ public sealed class PhotoStorageService
             bmp.StreamSource = ms;
             bmp.EndInit();
             bmp.Freeze();
-            return bmp;
+            var oriented = ApplyExifOrientation(bmp, orientation);
+            if (oriented.CanFreeze) oriented.Freeze();
+            return oriented;
         }
         catch
         {

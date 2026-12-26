@@ -267,7 +267,8 @@ public partial class MainWindow : Window
             return;
         }
 
-        var bmp = PhotoStorageService.LoadFullImage(photo.FilePath);
+        var bmp = photo.PendingDisplayBitmap ?? PhotoStorageService.LoadFullImage(photo.FilePath);
+        photo.PendingDisplayBitmap = null;
         if (bmp is null)
         {
             ShowToast("无法读取图片文件");

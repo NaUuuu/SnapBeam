@@ -209,20 +209,21 @@ struct CameraView: View {
 
     private var bottomShutterDeck: some View {
         VStack(spacing: 12) {
-            Text("拍照直传电脑 · 本机不保存")
+            Text(shutterHintText)
                 .font(.system(size: 11, weight: .semibold))
-                .tracking(0.8)
-                .foregroundColor(cameraYellow.opacity(0.92))
+                .tracking(0.5)
+                .foregroundColor(client.pendingCount > 0 ? Color.orange : cameraYellow.opacity(0.92))
+                .lineLimit(1)
 
             HStack {
-                // Left: Volatile Session Status Thumbnail (RAM only, zero disk save)
+                // Left: Volatile Session Status Thumbnail / Pending Queue Badge
                 ZStack {
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .fill(Color.white.opacity(0.08))
                         .frame(width: 50, height: 50)
                         .overlay(
                             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .stroke(Color.white.opacity(0.16), lineWidth: 1)
+                                .stroke(client.pendingCount > 0 ? Color.orange.opacity(0.75) : Color.white.opacity(0.16), lineWidth: client.pendingCount > 0 ? 1.5 : 1)
                         )
 
                     if let thumb = client.lastSentThumbnail {
@@ -232,16 +233,37 @@ struct CameraView: View {
                             .frame(width: 48, height: 48)
                             .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
                             .overlay(
-                                ZStack {
-                                    Circle()
-                                        .fill(Color.green)
-                                        .frame(width: 18, height: 18)
-                                    Image(systemName: "checkmark")
-                                        .font(.system(size: 10, weight: .bold))
-                                        .foregroundColor(.white)
+                                Group {
+                                    if client.pendingCount > 0 {
+                                        Text("\(client.pendingCount)")
+                                            .font(.system(size: 10, weight: .bold))
+                                            .foregroundColor(.black)
+                                            .padding(.horizontal, 5)
+                                            .frame(minWidth: 19, minHeight: 19)
+                                            .background(Capsule().fill(Color.orange))
+                                            .offset(x: 16, y: -16)
+                                    } else {
+                                        ZStack {
+                                            Circle()
+                                                .fill(Color.green)
+                                                .frame(width: 18, height: 18)
+                                            Image(systemName: "checkmark")
+                                                .font(.system(size: 10, weight: .bold))
+                                                .foregroundColor(.white)
+                                        }
+                                        .offset(x: 16, y: -16)
+                                    }
                                 }
-                                .offset(x: 16, y: -16)
                             )
+                    } else if client.pendingCount > 0 {
+                        VStack(spacing: 2) {
+                            Image(systemName: "tray.and.arrow.up.fill")
+                                .font(.system(size: 15))
+                                .foregroundColor(.orange)
+                            Text("\(client.pendingCount)")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundColor(.orange)
+                        }
                     } else {
                         Image(systemName: "desktopcomputer")
                             .font(.system(size: 18))
@@ -296,19 +318,49 @@ struct CameraView: View {
     private var uploadFeedbackBanner: some View {
         switch client.uploadFeedback {
         case .idle:
-            EmptyView()
+            if client.pendingCount > 0 {
+                Button {
+                    showConnectionSheet = true
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "icloud.and.arrow.up")
+                            .foregroundColor(.orange)
+                        Text("待传 \(client.pendingCount) 张 · 连上电脑后自动上传并清除")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(.white)
+                    }
+                    .padding(.horizontal, 13)
+                    .padding(.vertical, 7)
+                    .background(Capsule().fill(Color.black.opacity(0.72)))
+                }
+                .transition(.opacity)
+            } else {
+                EmptyView()
+            }
         case .uploading(let count):
             HStack(spacing: 8) {
                 ProgressView()
                     .tint(.white)
                     .scaleEffect(0.8)
-                Text(count > 1 ? "正在传输 \(count) 张照片..." : "正在传输到电脑...")
+                Text(count > 1 ? "正在极速传输 \(count) 张照片..." : "正在传输到电脑...")
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundColor(.white)
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
             .background(Capsule().fill(Color.black.opacity(0.72)))
+            .transition(.opacity.combined(with: .move(edge: .top)))
+        case .queued(let count):
+            HStack(spacing: 6) {
+                Image(systemName: "tray.and.arrow.up.fill")
+                    .foregroundColor(.orange)
+                Text("已暂存待传 (\(count) 张) · 连上电脑自动上传并清除")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(.white)
+            }
+            .padding(.horizontal, 13)
+            .padding(.vertical, 8)
+            .background(Capsule().fill(Color.black.opacity(0.78)))
             .transition(.opacity.combined(with: .move(edge: .top)))
         case .sent(let msg):
             HStack(spacing: 6) {
@@ -382,6 +434,22 @@ struct CameraView: View {
         switch client.state {
         case .connected: return Color.green.opacity(0.45)
         default: return Color.white.opacity(0.18)
+        }
+    }
+
+    private var shutterHintText: String {
+        if client.pendingCount > 0 {
+            return client.isDrainingQueue
+                ? "正在自动补传暂存照片 (\(client.pendingCount) 张)..."
+                : "已暂存 \(client.pendingCount) 张 · 连上电脑后自动上传并清除"
+        }
+        switch client.state {
+        case .connected:
+            return "即拍即传电脑 · 本机不保存"
+        case .connecting:
+            return "正在秒连电脑 · 现可直接拍照"
+        case .searching:
+            return "离线也可拍照 · 暂存软件内待连上自动上传清除"
         }
     }
 

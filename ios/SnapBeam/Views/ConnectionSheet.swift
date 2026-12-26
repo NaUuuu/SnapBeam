@@ -52,11 +52,48 @@ struct ConnectionSheet: View {
                             ProgressView()
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("正在局域网自动搜索电脑...")
-                                Text("请确认 Windows 端 SnapBeam 已运行且处于同一 Wi-Fi")
+                                Text("离线时依然可拍照，照片将暂存并在连上电脑后自动上传清除")
                                     .font(.caption)
                                     .foregroundColor(.secondary)
                             }
                         }
+                    }
+                }
+
+                // Offline Pending Upload Queue
+                if client.pendingCount > 0 {
+                    Section {
+                        HStack {
+                            Image(systemName: "tray.and.arrow.up.fill")
+                                .foregroundColor(.orange)
+                                .font(.title3)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("暂存待传 \(client.pendingCount) 张照片")
+                                    .font(.headline)
+                                Text("仅临时保存在软件内（不进入相册），上传成功后自动删除")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                            Spacer()
+                            if client.isDrainingQueue {
+                                ProgressView()
+                            }
+                        }
+
+                        Button {
+                            client.retryPendingUploadsNow()
+                        } label: {
+                            Label("立即尝试连接并上传", systemImage: "arrow.clockwise")
+                        }
+                        .disabled(client.isDrainingQueue)
+
+                        Button(role: .destructive) {
+                            client.clearPendingUploads()
+                        } label: {
+                            Label("清空所有暂存照片", systemImage: "trash")
+                        }
+                    } header: {
+                        Text("离线暂存队列")
                     }
                 }
 

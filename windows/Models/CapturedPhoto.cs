@@ -56,6 +56,12 @@ public sealed class CapturedPhoto : INotifyPropertyChanged
         set { _thumbnail = value; OnPropertyChanged(); }
     }
 
+    /// <summary>
+    /// Optional pre-decoded frozen bitmap handed off from incoming upload for instant zero-redecode presentation.
+    /// Cleared immediately once displayed so memory stays minimal.
+    /// </summary>
+    internal BitmapSource? PendingDisplayBitmap { get; set; }
+
     public string ResolutionText => Width > 0 && Height > 0 ? $"{Width} × {Height}" : "";
     public string TimeText => CapturedAt.ToString("HH:mm:ss");
 
